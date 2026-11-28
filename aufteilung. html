@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GPX Splitter & Extractor</title>
+  <style>
+    body { font-family: sans-serif; padding: 15px; background: #121212; color: #eee; }
+    input, button { width: 100%; padding: 12px; margin: 8px 0; font-size: 16px; border-radius: 6px; border: none; }
+    input { background: #222; color: #fff; border: 1px solid #444; }
+    button { background: #2e7d32; color: white; font-weight: bold; }
+    textarea { width: 100%; height: 260px; margin-top: 10px; background: #1e1e1e; color: #8bc34a; font-family: monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h3>GPX-Kompakt-Extraktor</h3>
+  <input type="file" id="gpxFile" accept=".gpx,.xml">
+  <input type="text" id="filter" placeholder="Suchwort (z.B. Amanda, RA¥VEN, dog$) – leer = alle">
+  <button onclick="extract()">Extrahieren & Kopieren</button>
+  <textarea id="out" readonly></textarea>
+
+  <script>
+    function extract() {
+      const file = document.getElementById('gpxFile').files[0];
+      const filter = document.getElementById('filter').value.toLowerCase();
+      if (!file) return alert('Bitte zuerst GPX wählen!');
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const xml = new DOMParser().parseFromString(e.target.result, "text/xml");
+        const wpts = xml.getElementsByTagName("wpt");
+        let lines = [];
+        for (let w of wpts) {
+          const code = w.getElementsByTagName("name")[0]?.textContent || "";
+          const cache = w.getElementsByTagNameNS("*", "cache")[0];
+          const title = cache?.getElementsByTagNameNS("*", "name")[0]?.textContent || "";
+          const owner = cache?.getElementsByTagNameNS("*", "owner")[0]?.textContent || "";
+          const desc = cache?.getElementsByTagNameNS("*", "long_description")[0]?.textContent || "";
+          const hay = (code + " " + title + " " + owner + " " + desc).toLowerCase();
+          if (!filter || hay.includes(filter)) {
+            const imgs = [...desc.matchAll(/https?:\/\/[^"'\s>]+\.(?:jpg|jpeg|png|gif)/gi)].map(m => m[0]);
+            lines.push(`${code} | ${owner} | ${title} | ${imgs.join(', ')}`);
+          }
+        }
+        const res = `Treffer: ${lines.length}\n\n` + lines.join('\n');
+        document.getElementById('out').value = res;
+        navigator.clipboard?.writeText(res);
+      };
+      reader.readAsText(file, "UTF-8");
+    }
+  </script>
+</body>
+</html>
