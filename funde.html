@@ -28,7 +28,8 @@ button{cursor:pointer;padding:4px 10px}
 <div class="row"><b>Suche</b><input id="q" placeholder="Name oder GC-Code"></div>
 <div class="row sec"><b>Jahr</b><select id="year"><option value="">alle Jahre</option></select><button id="fit">Alle zeigen</button><button id="loc">Mein Standort</button></div>
 <div class="row sec"><b>Typ</b><span id="types"></span></div>
-<div class="row sec" style="font-size:12px;opacity:.85">Daten kommen von der <a href="landkreise">Landkreise-Seite</a> (GPX laden, Sync).</div>
+<div class="row sec"><b>Rätsel</b><label style="background:#e9e9ed;color:#000;border:1px solid #8f8f9d;border-radius:3px;padding:4px 10px;cursor:pointer;font-size:13px">Lösungen aus Tabelle (CSV)<input type="file" id="csvin" accept=".csv,text/csv" hidden></label><span id="solmsg" style="font-size:12px"></span></div>
+<div class="row sec" style="font-size:12px;opacity:.85">Funde kommen von der <a href="landkreise">Landkreise-Seite</a> (GPX laden, Sync).</div>
 </div>
 </div>
 <div id="map"></div>
@@ -43,11 +44,13 @@ const TYPES=[
   ['Traditional Cache','Tradi','#2e7d32'],['Unknown Cache','Mystery','#1565c0'],['Multi-cache','Multi','#ef6c00'],
   ['Virtual Cache','Virtual','#8e24aa'],['Earthcache','Earth','#795548'],['Letterbox Hybrid','Letterbox','#00897b'],
   ['Event','Event','#d81b60'],['Wherigo Cache','Wherigo','#5e35b1'],['Webcam Cache','Webcam','#8e24aa'],
-  ['?','Sonstige','#757575'],['man','Unterwegs eingetragen','#000']];
+  ['?','Sonstige','#757575'],['man','Unterwegs eingetragen','#000'],
+  ['sol','Gelöst, noch nicht gefunden','#fbc02d'],['open','Rätsel offen (Listing)','#bdbdbd']];
 const typeOf=t=>!t?'?':/event/i.test(t)?'Event':/unknown|mystery/i.test(t)?'Unknown Cache':TYPES.some(x=>x[0]===t)?t:'?';
 const tinfo=k=>TYPES.find(x=>x[0]===k);
 
-let finds=[],layer,map;
+let finds=[],sols=[],layer,map;
+const fmtC=(lat,lon)=>{const f=(v,w,p,n)=>{const a=Math.abs(v),d=Math.floor(a),m=(a-d)*60;return (v<0?n:p)+String(d).padStart(w,'0')+' '+m.toFixed(3).padStart(6,'0');};return f(lat,2,'N','S')+' '+f(lon,3,'E','W');};
 function readLocal(){try{const o=JSON.parse(localStorage.getItem('lk_funde')||'null');return o&&o.v===2?o:null;}catch(e){return null;}}
 async function readRemote(){
   let c=null,dirty=false;try{c=JSON.parse(localStorage.getItem('lk_gh')||'null');dirty=localStorage.getItem('lk_dirty')==='1';}catch(e){}
@@ -56,26 +59,75 @@ async function readRemote(){
   if(!r.ok)return null;const j=await r.json();
   const o=JSON.parse(decodeURIComponent(escape(atob(j.content.replace(/\n/g,'')))));return o.v===2?o:null;
 }
-function setData(o){
+function ghConf(){try{return JSON.parse(localStorage.getItem('lk_gh')||'null');}catch(e){return null;}}
+const b64e=t=>btoa(unescape(encodeURIComponent(t))),b64d=t=>decodeURIComponent(escape(atob(t.replace(/\n/g,''))));
+const SOL_PATH='loesungen.json';
+function solUrl(c){return 'https://api.github.com/repos/'+c.repo+'/contents/'+SOL_PATH;}
+async function readSolutions(){
+  let o=null;try{o=JSON.parse(localStorage.getItem('lk_loesungen')||'null');}catch(e){}
+  if(o)setSols(o);
+  const c=ghConf();if(!c||!c.token)return;
+  const r=await fetch(solUrl(c)+'?t='+Date.now(),{headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+c.token},cache:'no-store'});
+  if(!r.ok)return;const j=await r.json();o=JSON.parse(b64d(j.content));
+  try{localStorage.setItem('lk_loesungen',JSON.stringify(o));}catch(e){}setSols(o);
+}
+function setSols(o){sols=(o&&o.caches)||[];$('solmsg').textContent=o&&o.stand?'Stand '+o.stand.split('-').reverse().join('.'):'';rebuild();}
+// ---- Lösungen aus der Tabelle (Google Sheets → Datei → Herunterladen → CSV) ----
+function parseCSV(t){const rows=[];let row=[],f='',q=false;
+  for(let i=0;i<t.length;i++){const ch=t[i];
+    if(q){if(ch==='"'){if(t[i+1]==='"'){f+='"';i++;}else q=false;}else f+=ch;}
+    else if(ch==='"')q=true;else if(ch===','){row.push(f);f='';}else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&t[i+1]==='\n')i++;row.push(f);rows.push(row);row=[];f='';}else f+=ch;}
+  if(f||row.length){row.push(f);rows.push(row);}return rows;}
+// erste Koordinate im Text, z. B. "N48 41.558 E009 13.011" oder "N 48° 41.369 E 009° 17.933"
+function parseCoord(t){const m=/([NS])\s*(\d{1,2})[°\s]+(\d{1,2}\.\d+)\D*?([EW])\s*(\d{1,3})[°\s]+(\d{1,2}\.\d+)/.exec(t||'');if(!m)return null;
+  const la=+m[2]+m[3]/60,lo=+m[5]+m[6]/60;return [+(m[1]==='S'?-la:la).toFixed(6),+(m[4]==='W'?-lo:lo).toFixed(6)];}
+$('csvin').onchange=async ev=>{const f=ev.target.files[0];ev.target.value='';if(!f)return;
+  try{const rows=parseCSV((await f.text()).replace(/^﻿/,'')),h=rows[0].map(x=>x.trim().toLowerCase()),col=n=>h.findIndex(x=>x.startsWith(n));
+    const ci={code:col('gc-code'),name:col('name'),st:col('status'),dt:col('d/t'),typ:col('rätseltyp'),l:col('listing'),fin:col('final')};
+    if(ci.code<0||ci.st<0||ci.fin<0)throw new Error('Spalten GC-Code, Status, Final-Koordinaten nicht gefunden');
+    const caches=[];
+    for(const r of rows.slice(1)){const st=(r[ci.st]||'').trim().toLowerCase();if(!['gelöst','später','offen','unklar'].includes(st))continue;
+      const fin=parseCoord(r[ci.fin]),lst=ci.l>=0?parseCoord(r[ci.l]):null,pt=fin||lst;if(!pt)continue;
+      caches.push({code:(r[ci.code]||'').trim(),name:(r[ci.name]||'').trim(),status:st,dt:ci.dt>=0?(r[ci.dt]||'').trim():'',typ:ci.typ>=0?(r[ci.typ]||'').trim():'',lat:pt[0],lon:pt[1],final:!!fin});}
+    const o={v:1,quelle:'Geocaching Wissensdatenbank',stand:new Date().toISOString().slice(0,10),caches};
+    try{localStorage.setItem('lk_loesungen',JSON.stringify(o));}catch(e){}setSols(o);
+    const c=ghConf();
+    if(c&&c.token){const g=await fetch(solUrl(c)+'?t='+Date.now(),{headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+c.token},cache:'no-store'});
+      const sha=g.ok?(await g.json()).sha:undefined;
+      const r=await fetch(solUrl(c),{method:'PUT',headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+c.token},body:JSON.stringify({message:'Update Lösungen',content:b64e(JSON.stringify(o)),sha})});
+      $('solmsg').textContent=caches.length+' Rätsel übernommen'+(r.ok?', synchronisiert ✓':' (nur auf diesem Gerät, Sync fehlgeschlagen)');}
+    else $('solmsg').textContent=caches.length+' Rätsel übernommen (nur auf diesem Gerät, Sync nicht verbunden)';
+  }catch(e){$('solmsg').textContent='CSV-Fehler: '+e.message;}};
+let lastFinds=null;
+function setData(o){lastFinds=o;rebuild();}
+function rebuild(){const o=lastFinds;
+  const found=new Set((o?o.gpx:[]).map(g=>g[0]));
   finds=(o?o.gpx:[]).map(([code,lat,lon,de,typ,name,date])=>({code,lat,lon,type:typeOf(typ),rawType:typ||'',name:name||'',date:date||''}))
-    .concat((o?o.man:[]).filter(m=>m.lat!=null).map(m=>({code:m.code||'',lat:m.lat,lon:m.lon,type:'man',name:'Fund unterwegs',date:new Date(m.t).toISOString().slice(0,10)})));
-  const years=[...new Set(finds.map(f=>f.date.slice(0,4)).filter(Boolean))].sort().reverse();
+    .concat((o?o.man:[]).filter(m=>m.lat!=null).map(m=>({code:m.code||'',lat:m.lat,lon:m.lon,type:'man',name:'Fund unterwegs',date:new Date(m.t).toISOString().slice(0,10)})))
+    // Rätsel aus der Lösungsdatenbank, die noch nicht unter den Funden sind
+    .concat(sols.filter(c=>!found.has(c.code)).map(c=>({code:c.code,lat:c.lat,lon:c.lon,type:c.final?'sol':'open',name:c.name,date:'',sol:c})));
+  const years=[...new Set(finds.filter(f=>!f.sol).map(f=>f.date.slice(0,4)).filter(Boolean))].sort().reverse();
   const ys=$('year'),cur=ys.value;ys.length=1;years.forEach(y=>ys.add(new Option(y,y)));ys.value=years.includes(cur)?cur:'';
-  const present=new Set(finds.map(f=>f.type));
-  $('types').innerHTML=TYPES.filter(t=>present.has(t[0])).map(t=>'<label><input type="checkbox" value="'+esc(t[0])+'" checked><i style="background:'+t[2]+'"></i>'+esc(t[1])+'</label>').join('');
+  const present=new Set(finds.map(f=>f.type)),was=new Set([...$('types').querySelectorAll('input')].filter(i=>!i.checked).map(i=>i.value));
+  $('types').innerHTML=TYPES.filter(t=>present.has(t[0])).map(t=>'<label><input type="checkbox" value="'+esc(t[0])+'"'+(was.has(t[0])?'':' checked')+'><i style="background:'+t[2]+'"></i>'+esc(t[1])+'</label>').join('');
   $('types').querySelectorAll('input').forEach(i=>i.onchange=draw);
   draw(true);
 }
 function draw(fit){
   const q=$('q').value.trim().toLowerCase(),y=$('year').value,on=new Set([...$('types').querySelectorAll('input:checked')].map(i=>i.value));
-  const shown=finds.filter(f=>on.has(f.type)&&(!y||f.date.startsWith(y))&&(!q||f.code.toLowerCase().includes(q)||f.name.toLowerCase().includes(q)));
+  const shown=finds.filter(f=>on.has(f.type)&&(!y||f.sol||f.date.startsWith(y))&&(!q||f.code.toLowerCase().includes(q)||f.name.toLowerCase().includes(q)));
   if(layer)map.removeLayer(layer);
   layer=L.layerGroup(shown.map(f=>{const t=tinfo(f.type);
+    if(f.sol){const c=f.sol;
+      return L.circleMarker([f.lat,f.lon],{radius:8,weight:2.5,color:'#000',fillColor:t[2],fillOpacity:1})
+        .bindPopup('<b>'+esc(c.name||c.code)+'</b><br><a href="https://coord.info/'+esc(c.code)+'" target="_blank" rel="noopener">'+esc(c.code)+'</a>'+(c.dt?' · '+esc(c.dt):'')+
+          '<br>Status: <b>'+esc(c.status)+'</b>'+(c.typ?'<br><small>'+esc(c.typ)+'</small>':'')+
+          '<br>'+(c.final?'Final':'Listing')+': <b>'+fmtC(c.lat,c.lon)+'</b><br><a href="https://www.google.com/maps/dir/?api=1&destination='+c.lat+','+c.lon+'" target="_blank" rel="noopener">Navigation starten</a>');}
     return L.circleMarker([f.lat,f.lon],{radius:6,weight:1.5,color:'#fff',fillColor:t[2],fillOpacity:.9})
       .bindPopup('<b>'+esc(f.name||f.code)+'</b><br>'+(f.code&&/^GC/.test(f.code)?'<a href="https://coord.info/'+esc(f.code)+'" target="_blank" rel="noopener">'+esc(f.code)+'</a> · ':'')+
         esc(f.type==='?'?(f.rawType||'Typ unbekannt'):t[1])+(f.date?'<br>Gefunden am '+f.date.split('-').reverse().join('.'):''));})).addTo(map);
   if(!finds.length)status('Noch keine Funde. Lade sie auf der <a href="landkreise">Landkreise-Seite</a> per GPX/ZIP.');
-  else status(shown.length+' von '+finds.length+' Funden'+(finds.some(f=>f.type==='?'&&!f.rawType)?' · <small>Für Namen und Typen die GPX auf der <a href="landkreise">Landkreise-Seite</a> neu laden</small>':''));
+  else status(shown.filter(f=>!f.sol).length+' von '+finds.filter(f=>!f.sol).length+' Funden'+(sols.length?' · '+shown.filter(f=>f.sol).length+' Rätsel':'')+(finds.some(f=>f.type==='?'&&!f.rawType)?' · <small>Für Namen und Typen die GPX auf der <a href="landkreise">Landkreise-Seite</a> neu laden</small>':''));
   if(fit===true&&shown.length)map.fitBounds(L.latLngBounds(shown.map(f=>[f.lat,f.lon])),{padding:[30,30],maxZoom:13});
 }
 map=L.map('map',{preferCanvas:true}).setView([51.1657,10.4515],6);
@@ -88,4 +140,5 @@ map.on('locationerror',()=>status('Standort nicht verfügbar',true));
 $('hide').onclick=()=>{const b=$('barbody'),h=b.style.display==='none';b.style.display=h?'':'none';$('hide').textContent=h?'▲':'▼';$('bar').classList.toggle('min',!h);};
 setData(readLocal());
 readRemote().then(o=>{if(o)setData(o);}).catch(()=>{});
+readSolutions().catch(()=>{});
 </script></body></html>
