@@ -33,18 +33,22 @@ button,.btn{cursor:pointer;padding:4px 10px}
 <div id="sres"></div>
 <div class="row sec"><b>Legende</b><span><i style="background:#fee08b"></i>1<i style="background:#fdae61"></i>2–3<i style="background:#f46d43"></i>4–9<i style="background:#a50026"></i>10+</span></div>
 <div class="row sec"><b>Standort</b><label><input type="checkbox" id="pick"> per Klick setzen</label><button id="loc">Browser-Standort</button><span id="geo"></span></div>
-<div class="row sec"><b>Funde</b><label class="btn">GPX/ZIP laden<input type="file" id="gpxin" accept=".gpx,.zip,.xml" multiple hidden></label><button id="addhere">Fund am Standort</button><button id="tgl">Übersicht</button></div>
+<div class="row sec"><b>Funde</b><label class="btn">GPX/ZIP laden<input type="file" id="gpxin" accept=".gpx,.zip,.xml" multiple hidden></label><button id="addhere">Fund am Standort</button><button id="tgl">Übersicht</button><a href="#" id="syncdot" style="color:#fff;font-size:12px"></a></div>
 </div>
 </div>
 <div id="panel">
 <div id="summary"></div>
 <div id="manlist"></div>
 <div id="outlist"></div>
-<details><summary><b>GitHub-Sync</b> (gleiche Funde auf allen Geräten)</summary>
+<details id="ghbox"><summary><b>Sync zwischen Geräten</b> <span id="ghstate"></span></summary>
+<p style="margin:6px 0;font-size:13px">Einmal pro Gerät den GitHub-Token einfügen und „Verbinden“ tippen. Danach wird jede Änderung automatisch gespeichert und auf allen verbundenen Geräten geladen. Für weitere Geräte reicht danach der Link unten.</p>
+<input id="ghtoken" type="password" placeholder="GitHub-Token einfügen" style="width:100%;box-sizing:border-box;font-size:16px;padding:6px">
+<div style="margin-top:6px"><button id="ghconnect">Verbinden</button> <button id="ghlink">Link für weiteres Gerät kopieren</button> <button id="ghoff">Trennen</button></div>
+<div id="ghmsg" style="margin:6px 0;font-weight:600"></div>
+<small><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Neuen Token erstellen</a>: unter „Repository access“ nur <i>landkreise-daten</i> wählen, bei „Contents“ „Read and write“.</small>
+<details><summary><small>Erweitert</small></summary>
 <input id="ghrepo" placeholder="Benutzer/Repository" style="width:100%;box-sizing:border-box">
-<input id="ghpath" placeholder="Datei" value="daten.json" style="width:100%;box-sizing:border-box">
-<input id="ghtoken" type="password" placeholder="Token (Contents: Read and write)" style="width:100%;box-sizing:border-box">
-<button id="ghconnect">Verbinden</button> <button id="ghoff">Trennen</button> <span id="ghmsg"></span></details>
+<input id="ghpath" placeholder="Datei" style="width:100%;box-sizing:border-box"></details></details>
 <div><button id="clearall">Alle Funde löschen</button></div>
 </div>
 <div id="map"></div>
@@ -62,7 +66,7 @@ const fmtDate=t=>t?new Date(t).toLocaleString('de-DE',{dateStyle:'short',timeSty
 function allFinds(){return store.gpx.map(([code,lat,lon,de])=>({code,lat,lon,de,man:false})).concat(store.man.map(m=>Object.assign({man:true},m)));}
 function loadLocal(){try{const o=JSON.parse(localStorage.getItem('lk_funde')||'null');if(o&&o.v===2)store=o;}catch(e){}}
 function save(){try{localStorage.setItem('lk_funde',JSON.stringify(store));}catch(e){}
-  if(ghCfg()){clearTimeout(ghTimer);ghTimer=setTimeout(()=>{ghTimer=null;ghPush().catch(e=>gh('GitHub-Fehler: '+e.message));},800);}}
+  if(ghCfg()){setDirty(true);clearTimeout(ghTimer);ghTimer=setTimeout(()=>{ghTimer=null;ghPush().catch(()=>gh('Kein Netz – Änderung ist hier gespeichert und wird später hochgeladen'));},800);}}
 
 let byId=new Map();
 const kreisOf=m=>m.k?byId.get(m.k):findFeature(m.lat,m.lon);
@@ -264,9 +268,20 @@ $('gpxin').onchange=async ev=>{
 };
 
 // ---- GitHub-Sync: Funde als JSON-Datei in einem Repo ----
-const GH_KEY='lk_gh';
+const GH_KEY='lk_gh',GH_REPO='oli20021978/landkreise-daten',GH_PATH='daten.json';
 let ghSha=null,ghTimer=null;
-const gh=t=>{$('ghmsg').textContent=t;};
+const gh=t=>{$('ghmsg').textContent=t;syncState();};
+function syncState(){const c=ghCfg(),on=!!(c&&c.token);
+  $('ghstate').textContent=on?'– verbunden':'– aus (nur dieses Gerät)';
+  $('syncdot').textContent=on?'☁ Sync an':'☁ Sync aus';$('syncdot').style.opacity=on?1:.6;}
+$('syncdot').onclick=ev=>{ev.preventDefault();const p=$('panel');if(p.style.display!=='flex')$('tgl').click();$('ghbox').open=true;$('ghbox').scrollIntoView();};
+// Zusammenführen: neuere GPX gewinnt, Zwischen-Funde von beiden Seiten bleiben
+// a = dieses Gerät, b = GitHub; since = letzter Abgleich (ältere Einträge, die hier fehlen, wurden hier gelöscht)
+function mergeStores(a,b,since){
+  const gpx=(a.gpxAt||0)>=(b.gpxAt||0)?a:b,key=m=>m.t+'|'+(m.k||m.lat+','+m.lon),have=new Set(a.man.map(key)),man=a.man.slice();
+  for(const m of b.man)if(!have.has(key(m))&&(!since||m.t>since))man.push(m);
+  man.sort((x,y)=>x.t-y.t);return {v:2,gpx:gpx.gpx,gpxAt:gpx.gpxAt||null,man};
+}
 function ghCfg(){try{return JSON.parse(localStorage.getItem(GH_KEY)||'null');}catch(e){return null;}}
 const b64e=t=>btoa(unescape(encodeURIComponent(t)));
 const b64d=t=>decodeURIComponent(escape(atob(t.replace(/\n/g,''))));
@@ -275,38 +290,58 @@ function ghReq(c,method,body){
   return fetch('https://api.github.com/repos/'+c.repo+'/contents/'+c.path+(method==='GET'?'?t='+Date.now():''),
     {method,headers:h,body:body&&JSON.stringify(body),cache:'no-store'});
 }
-async function ghLoad(){
-  const c=ghCfg();if(!c)return false;
-  const r=await ghReq(c,'GET');
-  if(r.status===404){ghSha=null;return 'none';}
-  if(!r.ok)throw new Error('HTTP '+r.status);
+function isDirty(){try{return localStorage.getItem('lk_dirty')==='1';}catch(e){return false;}}
+function setDirty(v){try{v?localStorage.setItem('lk_dirty','1'):localStorage.removeItem('lk_dirty');}catch(e){}}
+function syncedAt(v){try{if(v===undefined)return +localStorage.getItem('lk_synced')||null;v?localStorage.setItem('lk_synced',v):localStorage.removeItem('lk_synced');}catch(e){return null;}}
+function setStore(o){store=o;try{localStorage.setItem('lk_funde',JSON.stringify(store));}catch(e){}}
+async function ghFetch(){
+  const r=await ghReq(ghCfg(),'GET');
+  if(r.status===404){ghSha=null;return {r:'none'};}
+  if(!r.ok)throw new Error(r.status===401||r.status===403||r.status===404?'Token ungültig oder ohne Zugriff':'HTTP '+r.status);
   const j=await r.json();ghSha=j.sha;const o=JSON.parse(b64d(j.content));
-  if(o.v!==2)return 'old';  // alte Namensliste: wird beim nächsten Speichern ersetzt
-  store=o;try{localStorage.setItem('lk_funde',JSON.stringify(store));}catch(e){}
-  return 'ok';
+  return o.v===2?{r:'ok',o}:{r:'old'};  // alte Namensliste wird beim nächsten Speichern ersetzt
 }
-async function ghPush(){
-  const c=ghCfg();if(!c)return;
-  if(!c.token){gh('Kein Token – Änderung nur lokal gespeichert');return;}
-  const body={message:'Update Funde',content:b64e(JSON.stringify(store)),sha:ghSha||undefined};
-  const r=await ghReq(c,'PUT',body);
-  if(r.ok){ghSha=(await r.json()).content.sha;gh('GitHub: gespeichert');return;}
-  if(r.status===409||r.status===422){await ghLoad();render();gh('Anderes Gerät hat zwischenzeitlich gespeichert – Stand neu geladen, bitte Änderung wiederholen');return;}
-  gh('Speichern fehlgeschlagen (HTTP '+r.status+')'+(r.status===401||r.status===403||r.status===404?' – Token/Repo prüfen':''));
+async function ghPush(retry){
+  const c=ghCfg();if(!c||!c.token)return;
+  const r=await ghReq(c,'PUT',{message:'Update Funde',content:b64e(JSON.stringify(store)),sha:ghSha||undefined});
+  if(r.ok){ghSha=(await r.json()).content.sha;setDirty(false);syncedAt(Date.now());gh('Gespeichert ✓');return;}
+  if((r.status===409||r.status===422)&&!retry){  // anderes Gerät war schneller: zusammenführen und nochmal
+    const x=await ghFetch();if(x.r==='ok'){setStore(mergeStores(store,x.o,syncedAt()));render();}return ghPush(true);}
+  gh('Speichern fehlgeschlagen (HTTP '+r.status+') – wird beim nächsten Öffnen erneut versucht');
 }
-{const c=ghCfg();if(c){$('ghrepo').value=c.repo;$('ghpath').value=c.path;$('ghtoken').value=c.token||'';}}
-$('ghconnect').onclick=async()=>{
-  const c={repo:$('ghrepo').value.trim(),path:$('ghpath').value.trim()||'daten.json',token:$('ghtoken').value.trim()};
-  if(!/^[^\/\s]+\/[^\/\s]+$/.test(c.repo)){gh('Bitte Benutzer/Repository angeben');return;}
-  try{localStorage.setItem(GH_KEY,JSON.stringify(c));gh('verbinde…');
-    const r=await ghLoad();if(r==='none'||(r==='old'&&(store.gpx.length||store.man.length)))await ghPush();
-    render();if(r==='ok')gh('Verbunden, Stand von GitHub geladen');}
-  catch(e){gh('Fehler: '+e.message+' – Repo/Token prüfen');}
-};
-$('ghoff').onclick=()=>{try{localStorage.removeItem(GH_KEY);}catch(e){}gh('Getrennt (nur noch lokal)');};
-const ghMsg={ok:'GitHub: Stand geladen',none:'GitHub: Datei noch nicht vorhanden',old:'GitHub: noch alte Namensliste – wird beim ersten GPX-Import ersetzt'};
-if(ghCfg())ghLoad().then(r=>{if(r)render();gh(ghMsg[r]||'');}).catch(e=>gh('GitHub-Laden fehlgeschlagen: '+e.message));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ghCfg()&&!ghTimer)ghLoad().then(r=>{if(r==='ok')render();}).catch(()=>{});});
+// Abgleich: gibt es hier noch nicht hochgeladene Änderungen (z. B. unterwegs ohne Netz), werden sie
+// mit dem Stand auf GitHub zusammengeführt und hochgeladen; sonst wird der Stand von GitHub übernommen
+async function ghSync(){
+  const x=await ghFetch();
+  if(x.r==='ok'){
+    if(isDirty()){setStore(mergeStores(store,x.o,syncedAt()));render();await ghPush();}
+    else{setStore(x.o);syncedAt(Date.now());render();gh('Verbunden ✓ – aktueller Stand geladen');}
+  }else if(store.gpx.length||store.man.length)await ghPush();
+  else gh('Verbunden ✓ – noch keine Funde gespeichert');
+}
+{const c=ghCfg();$('ghrepo').value=c&&c.repo||GH_REPO;$('ghpath').value=c&&c.path||GH_PATH;$('ghtoken').value=c&&c.token||'';}
+async function ghConnect(c){
+  if(!c.token){gh('Bitte Token einfügen');return;}
+  if(!/^[^\/\s]+\/[^\/\s]+$/.test(c.repo)){gh('Repository unter „Erweitert“ prüfen');return;}
+  try{localStorage.setItem(GH_KEY,JSON.stringify(c));syncedAt(null);setDirty(store.gpx.length||store.man.length);gh('verbinde…');
+    await ghSync();}
+  catch(e){try{localStorage.removeItem(GH_KEY);}catch(x){}gh('Verbinden fehlgeschlagen: '+e.message);}
+}
+$('ghconnect').onclick=()=>ghConnect({repo:$('ghrepo').value.trim()||GH_REPO,path:$('ghpath').value.trim()||GH_PATH,token:$('ghtoken').value.trim()});
+$('ghlink').onclick=async()=>{const c=ghCfg();if(!c||!c.token){gh('Erst verbinden, dann Link kopieren');return;}
+  const url=location.origin+location.pathname+'#sync='+encodeURIComponent(b64e(JSON.stringify(c)));
+  try{await navigator.clipboard.writeText(url);gh('Link kopiert. Er enthält deinen Token: nur an dich selbst schicken und auf dem anderen Gerät öffnen.');}
+  catch(e){prompt('Link kopieren (enthält deinen Token):',url);}};
+$('ghoff').onclick=()=>{try{localStorage.removeItem(GH_KEY);}catch(e){}$('ghtoken').value='';gh('Getrennt – Funde nur noch auf diesem Gerät');};
+// Einrichtung per Link: #sync=... übernehmen und sofort aus der Adresse entfernen
+let linkCfg=null;
+{const m=location.hash.match(/^#sync=(.+)$/);if(m){history.replaceState(null,'',location.pathname+location.search);
+  try{linkCfg=JSON.parse(b64d(decodeURIComponent(m[1])));$('ghrepo').value=linkCfg.repo;$('ghpath').value=linkCfg.path;$('ghtoken').value=linkCfg.token;}
+  catch(e){status('Sync-Link ungültig',true);}}}
+syncState();
+if(linkCfg){if($('panel').style.display!=='flex')$('tgl').click();$('ghbox').open=true;ghConnect(linkCfg);}
+else if(ghCfg())ghSync().catch(e=>gh('Abgleich fehlgeschlagen: '+e.message));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ghCfg()&&!ghTimer)ghSync().catch(()=>{});});
 
 $('sform').onsubmit=async ev=>{
   ev.preventDefault();const q=$('q').value.trim();if(!q)return;
