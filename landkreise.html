@@ -56,7 +56,7 @@ window.onerror=(m,u,l)=>status('JS-Fehler Zeile '+l+': '+m,true);
 
 // ---- Datenmodell: jeder Fund ist ein Punkt; die Kreise werden über die Koordinate bestimmt ----
 // gpx: Funde aus dem letzten GPX-Import [[code,lat,lon],...]
-// man: unterwegs eingetragene Zwischen-Funde [{code,lat,lon,t}]
+// man: unterwegs eingetragene Zwischen-Funde [{code,lat,lon,t}] oder direkt für einen Kreis [{code,k:Kreis-ID,t}]
 let store={v:2,gpx:[],gpxAt:null,man:[]};
 const fmtDate=t=>t?new Date(t).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}):'';
 function allFinds(){return store.gpx.map(([code,lat,lon])=>({code,lat,lon,man:false})).concat(store.man.map(m=>Object.assign({man:true},m)));}
@@ -64,6 +64,8 @@ function loadLocal(){try{const o=JSON.parse(localStorage.getItem('lk_funde')||'n
 function save(){try{localStorage.setItem('lk_funde',JSON.stringify(store));}catch(e){}
   if(ghCfg()){clearTimeout(ghTimer);ghTimer=setTimeout(()=>{ghTimer=null;ghPush().catch(e=>gh('GitHub-Fehler: '+e.message));},800);}}
 
+let byId=new Map();
+const kreisOf=m=>m.k?byId.get(m.k):findFeature(m.lat,m.lon);
 function info(f){const p=f.properties||{};return {name:p.name||'',bez:p.bez||''};}
 const color=n=>n>=10?'#a50026':n>=4?'#f46d43':n>=2?'#fdae61':'#fee08b';
 let map,layer,manLayer,feats=null,counts=new Map(),outside=[];
@@ -79,13 +81,21 @@ function findFeature(lat,lng){const pt=[lng,lat];
     return g.type==='Polygon'?inPoly(pt,g.coordinates):g.type==='MultiPolygon'&&g.coordinates.some(q=>inPoly(pt,q));});}
 
 function kreisPopup(f){
-  const i=info(f),c=counts.get(f)||{n:0,m:0};
-  return '<b>'+esc(i.name)+'</b> ('+esc(i.bez)+')<br>Funde: <b>'+c.n+'</b>'+(c.m?' (davon '+c.m+' unterwegs eingetragen)':'');
+  const i=info(f),c=counts.get(f)||{n:0,m:0},id=f.properties.id;
+  const mine=store.man.filter(m=>m.k===id).length;
+  const d=document.createElement('div');
+  d.innerHTML='<b>'+esc(i.name)+'</b> ('+esc(i.bez)+')<br>Funde: <b>'+c.n+'</b>'+(c.m?' (davon '+c.m+' unterwegs eingetragen)':'')+
+    '<br><small>Manuell für diesen Kreis: '+mine+'</small><br><button class="m"'+(mine?'':' disabled')+'>− 1</button> <button class="p">+ 1 Fund</button>';
+  d.querySelector('.p').onclick=()=>{store.man.push({code:'',k:id,t:Date.now()});save();render();layer.eachLayer(l=>{if(l.feature===f)l.openPopup();});};
+  d.querySelector('.m').onclick=()=>{let k=-1;store.man.forEach((m,j)=>{if(m.k===id)k=j;});if(k<0)return;
+    store.man.splice(k,1);save();render();layer.eachLayer(l=>{if(l.feature===f)l.openPopup();});};
+  L.DomEvent.disableClickPropagation(d);
+  return d;
 }
 function render(){
   if(!feats)return;
   counts=new Map();outside=[];
-  for(const x of allFinds()){const f=findFeature(x.lat,x.lon);
+  for(const x of allFinds()){const f=x.k?byId.get(x.k):findFeature(x.lat,x.lon);
     if(!f){outside.push(x);continue;}
     const c=counts.get(f)||{n:0,m:0};c.n++;if(x.man)c.m++;counts.set(f,c);}
   if(layer)map.removeLayer(layer);
@@ -97,6 +107,7 @@ function render(){
   }).addTo(map);
   manLayer.clearLayers();
   store.man.forEach((m,k)=>{
+    if(m.k)return;
     const d=document.createElement('div');
     d.innerHTML='<b>Fund unterwegs</b><br>'+(m.code?esc(m.code)+'<br>':'')+fmtDate(m.t)+'<br><button>Löschen</button>';
     d.querySelector('button').onclick=()=>{removeMan(k);};
@@ -110,12 +121,12 @@ function renderPanel(){
   const de=store.gpx.length+store.man.length-outside.length;
   $('summary').innerHTML='<b>Übersicht</b><br>'+store.gpx.length+' Funde aus GPX'+(store.gpxAt?' (geladen '+fmtDate(store.gpxAt)+')':'')+
     '<br>'+store.man.length+' unterwegs eingetragen<br>'+de+' in Deutschland, '+counts.size+' Kreise';
-  $('manlist').innerHTML=store.man.length?'<b>Unterwegs eingetragen</b><ul>'+store.man.map((m,k)=>{const f=findFeature(m.lat,m.lon);
-    return '<li>'+(m.code?esc(m.code)+', ':'')+(f?esc(info(f).name):'außerhalb')+', '+fmtDate(m.t)+' <button data-k="'+k+'">Löschen</button></li>';}).join('')+'</ul>'+
-    '<small>Beim nächsten GPX-Import werden Einträge entfernt, deren GC-Code in der Datei steht. Einträge ohne Code werden entfernt, wenn ein neu hinzugekommener Fund höchstens 200 m daneben liegt.</small>':'';
+  $('manlist').innerHTML=store.man.length?'<b>Unterwegs eingetragen</b><ul>'+store.man.map((m,k)=>{const f=kreisOf(m);
+    return '<li>'+(m.code?esc(m.code)+', ':'')+(f?esc(info(f).name):'außerhalb')+(m.k?' (für den Kreis)':'')+', '+fmtDate(m.t)+' <button data-k="'+k+'">Löschen</button></li>';}).join('')+'</ul>'+
+    '<small>Beim nächsten GPX-Import werden Einträge entfernt, deren GC-Code in der Datei steht. Einträge ohne Code werden entfernt, wenn ein neu hinzugekommener Fund höchstens 200 m daneben liegt bzw. (bei Einträgen für einen Kreis) im selben Kreis liegt.</small>':'';
   $('manlist').querySelectorAll('button[data-k]').forEach(b=>b.onclick=()=>removeMan(+b.dataset.k));
   $('outlist').innerHTML=outside.length?'<details><summary><b>Außerhalb Deutschlands oder direkt an der Grenze ('+outside.length+')</b></summary><ul>'+
-    outside.slice(0,300).map(x=>'<li>'+esc(x.code||'ohne Code')+' ('+x.lat.toFixed(4)+', '+x.lon.toFixed(4)+')</li>').join('')+'</ul></details>':'';
+    outside.slice(0,300).map(x=>'<li>'+esc(x.code||'ohne Code')+(x.lat!=null?' ('+x.lat.toFixed(4)+', '+x.lon.toFixed(4)+')':'')+'</li>').join('')+'</ul></details>':'';
 }
 function removeMan(k){const m=store.man[k];if(!m)return;
   if(!confirm('Unterwegs eingetragenen Fund'+(m.code?' '+m.code:'')+' löschen?'))return;
@@ -136,7 +147,7 @@ status('Lade Kreisgrenzen…');
 // Kreisgrenzen: BKG VG250, Gebietsstand 01.01.2026 (401 Kreise), vereinfacht
 fetch('kreise.geojson')
   .then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
-  .then(d=>{feats=d.features;feats.forEach(f=>{f._bb=bbox(f.geometry);});render();})
+  .then(d=>{feats=d.features;feats.forEach(f=>{f._bb=bbox(f.geometry);byId.set(f.properties.id,f);});render();})
   .catch(e=>status('GeoJSON-Fehler: '+e.message,true));
 
 // ---- Standort ----
@@ -224,7 +235,12 @@ $('gpxin').onchange=async ev=>{
     // Zwischen-Funde, die jetzt in der GPX stehen, fallen weg
     // ohne GC-Code: entfernen, wenn ein NEUER Fund (nicht schon in der letzten GPX) höchstens 200 m daneben liegt
     const prev=new Set(store.gpx.map(g=>g[0])),fresh=caches.filter(c=>!prev.has(c.code));
-    const keep=store.man.filter(m=>m.code?!seen.has(m.code):!fresh.some(c=>distM(m.lat,m.lon,c.lat,c.lon)<=200));
+    // Kreis-Einträge ohne Code: je neuem Fund im selben Kreis fällt der älteste Eintrag dort weg
+    const freshPerKreis=new Map();for(const c of fresh){const f=findFeature(c.lat,c.lon);if(f)freshPerKreis.set(f.properties.id,(freshPerKreis.get(f.properties.id)||0)+1);}
+    const keep=store.man.filter(m=>{
+      if(m.code)return !seen.has(m.code);
+      if(m.k){const n=freshPerKreis.get(m.k)||0;if(n>0){freshPerKreis.set(m.k,n-1);return false;}return true;}
+      return !fresh.some(c=>distM(m.lat,m.lon,c.lat,c.lon)<=200);});
     const msg=caches.length+' Caches gelesen'+(onlyFound?' (nur als gefunden markierte)':'')+'.'+
       (store.man.length?' Von '+store.man.length+' unterwegs eingetragenen Funden '+(store.man.length-keep.length===1?'ist 1':'sind '+(store.man.length-keep.length))+' darin enthalten und '+(store.man.length-keep.length===1?'wird':'werden')+' entfernt.':'');
     if(!confirm(msg+'\n\nAlle bisherigen GPX-Funde durch diese Datei ersetzen?')){status('GPX-Import abgebrochen');return;}
