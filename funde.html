@@ -16,7 +16,12 @@ html,body{height:100%;margin:0;font:14px sans-serif}
 select{font-size:15px;padding:3px}
 button{cursor:pointer;padding:4px 10px}
 #types label{display:inline-flex;align-items:center;gap:4px;margin-right:6px;white-space:nowrap}
-#types i{display:inline-block;width:11px;height:11px;border-radius:50%;border:1px solid #fff}
+#types svg{vertical-align:middle}
+#stylebox{display:none;flex-direction:column;gap:6px}
+#stylebox .st{display:flex;align-items:center;gap:8px}
+#stylebox .st span{flex:1}
+#stylebox input[type=color]{width:42px;height:30px;padding:0;border:0;background:none}
+#stylebox select{font-size:14px}
 #bar.min{background:transparent!important;padding:0;width:auto}
 #bar.min #msg{display:none}
 #bar.min #hide{background:rgba(0,0,0,.85);color:#fff;border:0;border-radius:6px;padding:6px 10px}
@@ -28,6 +33,10 @@ button{cursor:pointer;padding:4px 10px}
 <div class="row"><b>Suche</b><input id="q" placeholder="Name oder GC-Code"></div>
 <div class="row sec"><b>Jahr</b><select id="year"><option value="">alle Jahre</option></select><button id="fit">Alle zeigen</button><button id="loc">Mein Standort</button></div>
 <div class="row sec"><b>Typ</b><span id="types"></span></div>
+<div class="row sec"><b>Punkte</b><button id="styletgl">Farbe &amp; Form einstellen</button></div>
+<div id="stylebox" class="sec"><div id="stylelist"></div>
+<div class="st"><span>Größe</span><input type="range" id="ssize" min="3" max="14" step="1"></div>
+<div class="st"><button id="sreset">Zurücksetzen</button><small id="stylemsg"></small></div></div>
 <div class="row sec"><b>Rätsel</b><label style="background:#e9e9ed;color:#000;border:1px solid #8f8f9d;border-radius:3px;padding:4px 10px;cursor:pointer;font-size:13px">Lösungen aus Tabelle (CSV)<input type="file" id="csvin" accept=".csv,text/csv" hidden></label><span id="solmsg" style="font-size:12px"></span></div>
 <div class="row sec" style="font-size:12px;opacity:.85">Funde kommen von der <a href="landkreise">Landkreise-Seite</a> (GPX laden, Sync).</div>
 </div>
@@ -48,6 +57,49 @@ const TYPES=[
   ['sol','Gelöst, noch nicht gefunden','#fbc02d'],['open','Rätsel offen (Listing)','#bdbdbd']];
 const typeOf=t=>!t?'?':/event/i.test(t)?'Event':/unknown|mystery/i.test(t)?'Unknown Cache':TYPES.some(x=>x[0]===t)?t:'?';
 const tinfo=k=>TYPES.find(x=>x[0]===k);
+
+// ---- Darstellung: Farbe und Form je Typ, eine Größe für alle (am Gerät + im privaten Repo) ----
+const SHAPES=[['circle','Kreis'],['square','Quadrat'],['diamond','Raute'],['triangle','Dreieck'],['star','Stern']];
+let style={size:6,t:{}};
+try{const o=JSON.parse(localStorage.getItem('fk_style')||'null');if(o&&o.t)style=o;}catch(e){}
+const colorOf=k=>(style.t[k]&&style.t[k].c)||tinfo(k)[2];
+const shapeOf=k=>(style.t[k]&&style.t[k].s)||(k==='sol'?'star':k==='open'?'diamond':'circle');
+function shapePath(ctx,sh,x,y,r){
+  if(sh==='square'){ctx.rect(x-r*.9,y-r*.9,r*1.8,r*1.8);return;}
+  if(sh==='diamond'){ctx.moveTo(x,y-r*1.25);ctx.lineTo(x+r*1.1,y);ctx.lineTo(x,y+r*1.25);ctx.lineTo(x-r*1.1,y);ctx.closePath();return;}
+  if(sh==='triangle'){ctx.moveTo(x,y-r*1.25);ctx.lineTo(x+r*1.15,y+r*.85);ctx.lineTo(x-r*1.15,y+r*.85);ctx.closePath();return;}
+  if(sh==='star'){for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,q=i%2?r*.6:r*1.45;i?ctx.lineTo(x+q*Math.cos(a),y+q*Math.sin(a)):ctx.moveTo(x+q*Math.cos(a),y+q*Math.sin(a));}ctx.closePath();return;}
+  ctx.arc(x,y,r,0,Math.PI*2);
+}
+// Marker mit Form, gezeichnet auf dem Canvas (schnell auch bei vielen Punkten)
+L.ShapeMarker=L.CircleMarker.extend({options:{shape:'circle'},
+  _updatePath(){const r=this._renderer;if(this.options.shape==='circle'||!r._ctx)return r._updateCircle(this);
+    if(!r._drawing||this._empty())return;const ctx=r._ctx;ctx.beginPath();shapePath(ctx,this.options.shape,this._point.x,this._point.y,this._radius);r._fillStroke(ctx,this);}});
+function swatch(k,px){const c=document.createElement('canvas'),d=px*2;c.width=c.height=d*2;c.style.width=c.style.height=d+'px';c.style.verticalAlign='middle';
+  const x=c.getContext('2d');x.scale(2,2);x.beginPath();shapePath(x,shapeOf(k),px,px,px*.62);x.fillStyle=colorOf(k);x.fill();x.lineWidth=1.2;x.strokeStyle=k==='sol'||k==='open'?'#000':'#fff';x.stroke();return c;}
+let styleTimer=null;
+function saveStyle(){try{localStorage.setItem('fk_style',JSON.stringify(style));}catch(e){}
+  clearTimeout(styleTimer);styleTimer=setTimeout(pushStyle,1200);}
+const STYLE_PATH='fundkarte.json';
+async function pushStyle(){const c=ghConf();if(!c||!c.token){$('stylemsg').textContent='gespeichert (dieses Gerät)';return;}
+  try{const u='https://api.github.com/repos/'+c.repo+'/contents/'+STYLE_PATH,h={Accept:'application/vnd.github+json',Authorization:'Bearer '+c.token};
+    const g=await fetch(u+'?t='+Date.now(),{headers:h,cache:'no-store'}),sha=g.ok?(await g.json()).sha:undefined;
+    const r=await fetch(u,{method:'PUT',headers:h,body:JSON.stringify({message:'Fundkarte: Darstellung',content:b64e(JSON.stringify(style)),sha})});
+    $('stylemsg').textContent=r.ok?'gespeichert, synchronisiert ✓':'gespeichert (Sync fehlgeschlagen)';}catch(e){$('stylemsg').textContent='gespeichert (offline)';}}
+async function pullStyle(){const c=ghConf();if(!c||!c.token)return;
+  const r=await fetch('https://api.github.com/repos/'+c.repo+'/contents/'+STYLE_PATH+'?t='+Date.now(),{headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+c.token},cache:'no-store'});
+  if(!r.ok)return;const o=JSON.parse(b64d((await r.json()).content));if(o&&o.t&&!styleTimer){style=o;try{localStorage.setItem('fk_style',JSON.stringify(style));}catch(e){}buildStyleList();rebuild();}}
+function buildStyleList(){
+  const present=new Set(finds.map(f=>f.type)),box=$('stylelist');box.innerHTML='';
+  $('ssize').value=style.size;
+  for(const t of TYPES.filter(t=>present.has(t[0]))){const k=t[0],row=document.createElement('div');row.className='st';
+    row.innerHTML='<input type="color"><span>'+esc(t[1])+'</span><select>'+SHAPES.map(x=>'<option value="'+x[0]+'">'+x[1]+'</option>').join('')+'</select>';
+    const ci=row.querySelector('input'),se=row.querySelector('select');ci.value=colorOf(k);se.value=shapeOf(k);
+    const upd=()=>{style.t[k]={c:ci.value,s:se.value};saveStyle();rebuild();};ci.oninput=upd;se.onchange=upd;box.appendChild(row);}
+}
+$('styletgl').onclick=()=>{const b=$('stylebox'),on=b.style.display!=='flex';b.style.display=on?'flex':'none';if(on)buildStyleList();};
+$('ssize').oninput=()=>{style.size=+$('ssize').value;saveStyle();draw();};
+$('sreset').onclick=()=>{style={size:6,t:{}};saveStyle();buildStyleList();rebuild();};
 
 let finds=[],sols=[],layer,map;
 const fmtC=(lat,lon)=>{const f=(v,w,p,n)=>{const a=Math.abs(v),d=Math.floor(a),m=(a-d)*60;return (v<0?n:p)+String(d).padStart(w,'0')+' '+m.toFixed(3).padStart(6,'0');};return f(lat,2,'N','S')+' '+f(lon,3,'E','W');};
@@ -109,7 +161,8 @@ function rebuild(){const o=lastFinds;
   const years=[...new Set(finds.filter(f=>!f.sol).map(f=>f.date.slice(0,4)).filter(Boolean))].sort().reverse();
   const ys=$('year'),cur=ys.value;ys.length=1;years.forEach(y=>ys.add(new Option(y,y)));ys.value=years.includes(cur)?cur:'';
   const present=new Set(finds.map(f=>f.type)),was=new Set([...$('types').querySelectorAll('input')].filter(i=>!i.checked).map(i=>i.value));
-  $('types').innerHTML=TYPES.filter(t=>present.has(t[0])).map(t=>'<label><input type="checkbox" value="'+esc(t[0])+'"'+(was.has(t[0])?'':' checked')+'><i style="background:'+t[2]+'"></i>'+esc(t[1])+'</label>').join('');
+  $('types').innerHTML=TYPES.filter(t=>present.has(t[0])).map(t=>'<label><input type="checkbox" value="'+esc(t[0])+'"'+(was.has(t[0])?'':' checked')+'><span class="sw" data-k="'+esc(t[0])+'"></span>'+esc(t[1])+'</label>').join('');
+  $('types').querySelectorAll('.sw').forEach(e=>e.appendChild(swatch(e.dataset.k,7)));
   $('types').querySelectorAll('input').forEach(i=>i.onchange=draw);
   draw(true);
 }
@@ -119,11 +172,11 @@ function draw(fit){
   if(layer)map.removeLayer(layer);
   layer=L.layerGroup(shown.map(f=>{const t=tinfo(f.type);
     if(f.sol){const c=f.sol;
-      return L.circleMarker([f.lat,f.lon],{radius:8,weight:2.5,color:'#000',fillColor:t[2],fillOpacity:1})
+      return new L.ShapeMarker([f.lat,f.lon],{shape:shapeOf(f.type),radius:style.size+2,weight:2,color:'#000',fillColor:colorOf(f.type),fillOpacity:1})
         .bindPopup('<b>'+esc(c.name||c.code)+'</b><br><a href="https://coord.info/'+esc(c.code)+'" target="_blank" rel="noopener">'+esc(c.code)+'</a>'+(c.dt?' · '+esc(c.dt):'')+
           '<br>Status: <b>'+esc(c.status)+'</b>'+(c.typ?'<br><small>'+esc(c.typ)+'</small>':'')+
           '<br>'+(c.final?'Final':'Listing')+': <b>'+fmtC(c.lat,c.lon)+'</b><br><a href="https://www.google.com/maps/dir/?api=1&destination='+c.lat+','+c.lon+'" target="_blank" rel="noopener">Navigation starten</a>');}
-    return L.circleMarker([f.lat,f.lon],{radius:6,weight:1.5,color:'#fff',fillColor:t[2],fillOpacity:.9})
+    return new L.ShapeMarker([f.lat,f.lon],{shape:shapeOf(f.type),radius:style.size,weight:1.5,color:'#fff',fillColor:colorOf(f.type),fillOpacity:.9})
       .bindPopup('<b>'+esc(f.name||f.code)+'</b><br>'+(f.code&&/^GC/.test(f.code)?'<a href="https://coord.info/'+esc(f.code)+'" target="_blank" rel="noopener">'+esc(f.code)+'</a> · ':'')+
         esc(f.type==='?'?(f.rawType||'Typ unbekannt'):t[1])+(f.date?'<br>Gefunden am '+f.date.split('-').reverse().join('.'):''));})).addTo(map);
   if(!finds.length)status('Noch keine Funde. Lade sie auf der <a href="landkreise">Landkreise-Seite</a> per GPX/ZIP.');
@@ -141,4 +194,5 @@ $('hide').onclick=()=>{const b=$('barbody'),h=b.style.display==='none';b.style.d
 setData(readLocal());
 readRemote().then(o=>{if(o)setData(o);}).catch(()=>{});
 readSolutions().catch(()=>{});
+pullStyle().catch(()=>{});
 </script></body></html>
