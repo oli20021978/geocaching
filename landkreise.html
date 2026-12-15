@@ -25,6 +25,8 @@ button,.btn{cursor:pointer;padding:4px 10px}
 #panel ul{margin:4px 0;padding-left:20px}
 #panel li{margin:2px 0}
 .leaflet-popup-content button{min-height:36px;font-size:15px;margin-top:6px}
+.locbtn a{font-size:20px;line-height:30px!important;width:34px!important;height:34px!important;background:#fff;color:#1976d2!important;text-decoration:none}
+.locbtn a.busy{color:#999!important}
 </style></head><body>
 <div id="bar">
 <div id="bhead"><button id="hide" title="Ein-/ausblenden">▲</button><span id="msg">Starte…</span></div>
@@ -200,6 +202,8 @@ function getLoc(then){
     {enableHighAccuracy:true,timeout:15000,maximumAge:0});
 }
 $('loc').onclick=()=>getLoc();
+const LocCtl=L.Control.extend({options:{position:'bottomright'},onAdd(){const d=L.DomUtil.create('div','leaflet-bar locbtn'),a=L.DomUtil.create('a','',d);a.href='#';a.title='Mein Standort';a.setAttribute('role','button');a.innerHTML='&#9678;';L.DomEvent.disableClickPropagation(d);L.DomEvent.on(a,'click',e=>{L.DomEvent.preventDefault(e);getLoc();});return d;}});
+new LocCtl().addTo(map);
 $('addhere').onclick=()=>getLoc(addFind);
 $('hide').onclick=()=>{const b=$('barbody'),h=b.style.display==='none';b.style.display=h?'':'none';$('hide').textContent=h?'▲':'▼';$('bar').classList.toggle('min',!h);};
 
