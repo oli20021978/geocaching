@@ -59,7 +59,7 @@ function status(m,err){$('msg').textContent=m;$('msg').style.color=err?'#ffb4ab'
 window.onerror=(m,u,l)=>status('JS-Fehler Zeile '+l+': '+m,true);
 
 // ---- Datenmodell: jeder Fund ist ein Punkt; die Kreise werden über die Koordinate bestimmt ----
-// gpx: Funde aus dem letzten GPX-Import [[code,lat,lon,de],...]; de: 1 = laut Listing Deutschland, 0 = Ausland, fehlt = unbekannt
+// gpx: Funde aus dem letzten GPX-Import [[code,lat,lon,de,typ,name,funddatum],...]; de: 1 = laut Listing Deutschland, 0 = Ausland, null = unbekannt
 // man: unterwegs eingetragene Zwischen-Funde [{code,lat,lon,t}] oder direkt für einen Kreis [{code,k:Kreis-ID,t}]
 let store={v:2,gpx:[],gpxAt:null,man:[]};
 const fmtDate=t=>t?new Date(t).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}):'';
@@ -230,7 +230,12 @@ function gpxCaches(text){
     const type=kid('type'),sym=kid('sym');
     let country='';for(const c of w.getElementsByTagName('*'))if(c.localName==='country'){country=c.textContent.trim();break;}
     if(type&&!/^geocache/i.test(type))continue;
-    res.push({code:kid('name')||(lat+','+lon),lat,lon,found:/found/i.test(sym),de:country?(/^(germany|deutschland)$/i.test(country)?1:0):undefined});
+    // für die Fundkarte: Name, Cache-Typ und Datum des eigenen Fund-Logs
+    let name=kid('urlname'),date='';
+    for(const c of w.getElementsByTagName('*'))if(c.localName==='log'){let t='',d='';for(const k of c.children){if(k.localName==='type')t=k.textContent.trim();if(k.localName==='date')d=k.textContent.trim();}
+      if(/^(found it|attended|webcam photo taken)$/i.test(t)){date=d.slice(0,10);break;}}
+    res.push({code:kid('name')||(lat+','+lon),lat,lon,found:/found/i.test(sym),de:country?(/^(germany|deutschland)$/i.test(country)?1:0):undefined,
+      ctype:(type.split('|')[1]||'').trim(),name,date});
   }
   return res;
 }
@@ -262,7 +267,7 @@ $('gpxin').onchange=async ev=>{
     const msg=caches.length+' Caches gelesen'+(onlyFound?' (nur als gefunden markierte)':'')+'.'+
       (store.man.length?' Von '+store.man.length+' unterwegs eingetragenen Funden '+(store.man.length-keep.length===1?'ist 1':'sind '+(store.man.length-keep.length))+' darin enthalten und '+(store.man.length-keep.length===1?'wird':'werden')+' entfernt.':'');
     if(!confirm(msg+'\n\nAlle bisherigen GPX-Funde durch diese Datei ersetzen?')){status('GPX-Import abgebrochen');return;}
-    store.gpx=caches.map(c=>{const a=[c.code,+c.lat.toFixed(6),+c.lon.toFixed(6)];if(c.de!==undefined)a.push(c.de);return a;});store.gpxAt=Date.now();store.man=keep;
+    store.gpx=caches.map(c=>[c.code,+c.lat.toFixed(6),+c.lon.toFixed(6),c.de===undefined?null:c.de,c.ctype,c.name,c.date]);store.gpxAt=Date.now();store.man=keep;
     save();render();
   }catch(e){status('GPX-Fehler: '+e.message,true);}
 };

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fundkarte</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+html,body{height:100%;margin:0;font:14px sans-serif}
+#map{position:absolute;inset:0;background:#f8f9fa}
+#bar{position:absolute;top:10px;left:50px;width:min(460px,calc(100vw - 62px));z-index:1000;background:rgba(0,0,0,.85);color:#fff;padding:8px 12px;border-radius:8px;box-sizing:border-box}
+#bhead{display:flex;align-items:center;gap:10px}
+#barbody{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.row>b{flex:0 0 62px;font-size:12px;font-weight:600;opacity:.75;text-transform:uppercase}
+.sec{border-top:1px solid rgba(255,255,255,.2);padding-top:8px}
+#q{flex:1;min-width:130px;font-size:16px;padding:4px 6px}
+select{font-size:15px;padding:3px}
+button{cursor:pointer;padding:4px 10px}
+#types label{display:inline-flex;align-items:center;gap:4px;margin-right:6px;white-space:nowrap}
+#types i{display:inline-block;width:11px;height:11px;border-radius:50%;border:1px solid #fff}
+#bar.min{background:transparent!important;padding:0;width:auto}
+#bar.min #msg{display:none}
+#bar.min #hide{background:rgba(0,0,0,.85);color:#fff;border:0;border-radius:6px;padding:6px 10px}
+#bar a{color:#9cd3ff}
+</style></head><body>
+<div id="bar">
+<div id="bhead"><button id="hide" title="Ein-/ausblenden">▲</button><span id="msg">Lade…</span></div>
+<div id="barbody">
+<div class="row"><b>Suche</b><input id="q" placeholder="Name oder GC-Code"></div>
+<div class="row sec"><b>Jahr</b><select id="year"><option value="">alle Jahre</option></select><button id="fit">Alle zeigen</button><button id="loc">Mein Standort</button></div>
+<div class="row sec"><b>Typ</b><span id="types"></span></div>
+<div class="row sec" style="font-size:12px;opacity:.85">Daten kommen von der <a href="landkreise">Landkreise-Seite</a> (GPX laden, Sync).</div>
+</div>
+</div>
+<div id="map"></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function status(m,err){$('msg').innerHTML=m;$('msg').style.color=err?'#ffb4ab':'#fff';}
+window.onerror=(m,u,l)=>status('JS-Fehler Zeile '+l+': '+esc(m),true);
+
+// Cache-Typen (wie im GPX) → Anzeige und Farbe
+const TYPES=[
+  ['Traditional Cache','Tradi','#2e7d32'],['Unknown Cache','Mystery','#1565c0'],['Multi-cache','Multi','#ef6c00'],
+  ['Virtual Cache','Virtual','#8e24aa'],['Earthcache','Earth','#795548'],['Letterbox Hybrid','Letterbox','#00897b'],
+  ['Event','Event','#d81b60'],['Wherigo Cache','Wherigo','#5e35b1'],['Webcam Cache','Webcam','#8e24aa'],
+  ['?','Sonstige','#757575'],['man','Unterwegs eingetragen','#000']];
+const typeOf=t=>!t?'?':/event/i.test(t)?'Event':/unknown|mystery/i.test(t)?'Unknown Cache':TYPES.some(x=>x[0]===t)?t:'?';
+const tinfo=k=>TYPES.find(x=>x[0]===k);
+
+let finds=[],layer,map;
+function readLocal(){try{const o=JSON.parse(localStorage.getItem('lk_funde')||'null');return o&&o.v===2?o:null;}catch(e){return null;}}
+async function readRemote(){
+  let c=null,dirty=false;try{c=JSON.parse(localStorage.getItem('lk_gh')||'null');dirty=localStorage.getItem('lk_dirty')==='1';}catch(e){}
+  if(!c||!c.token||dirty)return null;
+  const r=await fetch('https://api.github.com/repos/'+c.repo+'/contents/'+c.path+'?t='+Date.now(),{headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+c.token},cache:'no-store'});
+  if(!r.ok)return null;const j=await r.json();
+  const o=JSON.parse(decodeURIComponent(escape(atob(j.content.replace(/\n/g,'')))));return o.v===2?o:null;
+}
+function setData(o){
+  finds=(o?o.gpx:[]).map(([code,lat,lon,de,typ,name,date])=>({code,lat,lon,type:typeOf(typ),rawType:typ||'',name:name||'',date:date||''}))
+    .concat((o?o.man:[]).filter(m=>m.lat!=null).map(m=>({code:m.code||'',lat:m.lat,lon:m.lon,type:'man',name:'Fund unterwegs',date:new Date(m.t).toISOString().slice(0,10)})));
+  const years=[...new Set(finds.map(f=>f.date.slice(0,4)).filter(Boolean))].sort().reverse();
+  const ys=$('year'),cur=ys.value;ys.length=1;years.forEach(y=>ys.add(new Option(y,y)));ys.value=years.includes(cur)?cur:'';
+  const present=new Set(finds.map(f=>f.type));
+  $('types').innerHTML=TYPES.filter(t=>present.has(t[0])).map(t=>'<label><input type="checkbox" value="'+esc(t[0])+'" checked><i style="background:'+t[2]+'"></i>'+esc(t[1])+'</label>').join('');
+  $('types').querySelectorAll('input').forEach(i=>i.onchange=draw);
+  draw(true);
+}
+function draw(fit){
+  const q=$('q').value.trim().toLowerCase(),y=$('year').value,on=new Set([...$('types').querySelectorAll('input:checked')].map(i=>i.value));
+  const shown=finds.filter(f=>on.has(f.type)&&(!y||f.date.startsWith(y))&&(!q||f.code.toLowerCase().includes(q)||f.name.toLowerCase().includes(q)));
+  if(layer)map.removeLayer(layer);
+  layer=L.layerGroup(shown.map(f=>{const t=tinfo(f.type);
+    return L.circleMarker([f.lat,f.lon],{radius:6,weight:1.5,color:'#fff',fillColor:t[2],fillOpacity:.9})
+      .bindPopup('<b>'+esc(f.name||f.code)+'</b><br>'+(f.code&&/^GC/.test(f.code)?'<a href="https://coord.info/'+esc(f.code)+'" target="_blank" rel="noopener">'+esc(f.code)+'</a> · ':'')+
+        esc(f.type==='?'?(f.rawType||'Typ unbekannt'):t[1])+(f.date?'<br>Gefunden am '+f.date.split('-').reverse().join('.'):''));})).addTo(map);
+  if(!finds.length)status('Noch keine Funde. Lade sie auf der <a href="landkreise">Landkreise-Seite</a> per GPX/ZIP.');
+  else status(shown.length+' von '+finds.length+' Funden'+(finds.some(f=>f.type==='?'&&!f.rawType)?' · <small>Für Namen und Typen die GPX auf der <a href="landkreise">Landkreise-Seite</a> neu laden</small>':''));
+  if(fit===true&&shown.length)map.fitBounds(L.latLngBounds(shown.map(f=>[f.lat,f.lon])),{padding:[30,30],maxZoom:13});
+}
+map=L.map('map',{preferCanvas:true}).setView([51.1657,10.4515],6);
+L.tileLayer('https://{s}.tile.openstreetmap.de/tiles/osmde/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
+$('q').oninput=()=>draw();$('year').onchange=()=>draw(true);
+$('fit').onclick=()=>draw(true);
+$('loc').onclick=()=>{map.locate({setView:true,maxZoom:13});};
+let me=null;map.on('locationfound',e=>{if(!me)me=L.circleMarker(e.latlng,{radius:8,color:'#1976d2',weight:3,fillColor:'#90caf9',fillOpacity:1}).addTo(map);else me.setLatLng(e.latlng);});
+map.on('locationerror',()=>status('Standort nicht verfügbar',true));
+$('hide').onclick=()=>{const b=$('barbody'),h=b.style.display==='none';b.style.display=h?'':'none';$('hide').textContent=h?'▲':'▼';$('bar').classList.toggle('min',!h);};
+setData(readLocal());
+readRemote().then(o=>{if(o)setData(o);}).catch(()=>{});
+</script></body></html>
