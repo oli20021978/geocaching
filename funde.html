@@ -39,7 +39,7 @@ button{cursor:pointer;padding:4px 10px}
 <div id="stylebox" class="sec"><div id="stylelist"></div>
 <div class="st"><span>Größe</span><input type="range" id="ssize" min="3" max="14" step="1"></div>
 <div class="st"><button id="sreset">Zurücksetzen</button><small id="stylemsg"></small></div></div>
-<div class="row sec"><b>Rätsel</b><label style="background:#e9e9ed;color:#000;border:1px solid #8f8f9d;border-radius:3px;padding:4px 10px;cursor:pointer;font-size:13px">Lösungen aus Tabelle (CSV)<input type="file" id="csvin" accept=".csv,text/csv" hidden></label><span id="solmsg" style="font-size:12px"></span></div>
+<div class="row sec"><b>Rätsel</b><label style="background:#e9e9ed;color:#000;border:1px solid #8f8f9d;border-radius:3px;padding:4px 10px;cursor:pointer;font-size:13px">Lösungen aus Tabelle (CSV)<input type="file" id="csvin" accept=".csv,text/csv" hidden></label><button id="gpxout" title="Final-Koordinaten der gelösten, noch nicht gefundenen Rätsel mit Hinweis und Anmerkungen">Finals exportieren (GPX)</button><span id="solmsg" style="font-size:12px"></span></div>
 <div class="row sec" style="font-size:12px;opacity:.85">Funde kommen von der <a href="landkreise">Landkreise-Seite</a> (GPX laden, Sync).</div>
 </div>
 </div>
@@ -135,14 +135,46 @@ function parseCSV(t){const rows=[];let row=[],f='',q=false;
 // erste Koordinate im Text, z. B. "N48 41.558 E009 13.011" oder "N 48° 41.369 E 009° 17.933"
 function parseCoord(t){const m=/([NS])\s*(\d{1,2})[°\s]+(\d{1,2}\.\d+)\D*?([EW])\s*(\d{1,3})[°\s]+(\d{1,2}\.\d+)/.exec(t||'');if(!m)return null;
   const la=+m[2]+m[3]/60,lo=+m[5]+m[6]/60;return [+(m[1]==='S'?-la:la).toFixed(6),+(m[4]==='W'?-lo:lo).toFixed(6)];}
+// Text der Final-Spalte ohne die führende Koordinate (= Hinweis zum Final)
+function restText(t){return String(t||'').trim().replace(/^[NS]\s*\d{1,2}[°\s]+\d{1,2}\.\d+'?\s*[EW]\s*\d{1,3}[°\s]+\d{1,2}\.\d+'?\s*/,'').replace(/^\((.*)\)$/,'$1').trim();}
+// ---- Export: Finals als GPX (OsmAnd, c:geo, Cachly, GSAK …) ----
+const xmlEsc=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function exportFinals(){
+  const found=new Set((lastFinds?lastFinds.gpx:[]).map(g=>g[0]));
+  const list=sols.filter(c=>c.final&&!found.has(c.code));
+  if(!list.length){$('solmsg').textContent='Keine gelösten Finals zum Exportieren'+(sols.length?'':' (Lösungen noch nicht geladen – Sync verbinden)');return;}
+  const dtv=(dt,k)=>{const m=new RegExp(k+'\\s*([\\d.,]+)').exec(dt||'');return m?m[1].replace(',','.'):'';};
+  const now=new Date().toISOString();
+  const wpts=list.map(c=>{
+    const desc=[c.name+' ('+c.code+')','Status: '+c.status+(c.dt?' · '+c.dt:''),'Final: '+fmtC(c.lat,c.lon),
+      c.hint?'Hinweis: '+c.hint:'',c.typ?'Rätseltyp: '+c.typ:'',c.weg?'Anmerkung (Lösungsweg): '+c.weg:'',c.tipp?'Anmerkung (Fallstricke/Tipps): '+c.tipp:''].filter(Boolean).join('\n');
+    const html=desc.split('\n').map(xmlEsc).join('<br>');
+    return '<wpt lat="'+c.lat.toFixed(6)+'" lon="'+c.lon.toFixed(6)+'">\n<time>'+now+'</time>\n<name>'+xmlEsc(c.code)+'</name>\n<cmt>'+xmlEsc(c.hint||'')+'</cmt>\n<desc>'+xmlEsc(desc)+'</desc>\n'+
+      '<url>https://coord.info/'+xmlEsc(c.code)+'</url>\n<urlname>'+xmlEsc(c.name)+'</urlname>\n<sym>Geocache</sym>\n<type>Geocache|Unknown Cache</type>\n'+
+      '<groundspeak:cache available="True" archived="False" xmlns:groundspeak="http://www.groundspeak.com/cache/1/0/1">\n'+
+      '<groundspeak:name>'+xmlEsc(c.name)+'</groundspeak:name>\n<groundspeak:placed_by>'+xmlEsc(c.owner||'')+'</groundspeak:placed_by>\n<groundspeak:owner>'+xmlEsc(c.owner||'')+'</groundspeak:owner>\n'+
+      '<groundspeak:type>Unknown Cache</groundspeak:type>\n<groundspeak:container>Other</groundspeak:container>\n'+
+      '<groundspeak:difficulty>'+(dtv(c.dt,'D')||'1')+'</groundspeak:difficulty>\n<groundspeak:terrain>'+(dtv(c.dt,'T')||'1')+'</groundspeak:terrain>\n<groundspeak:country>Germany</groundspeak:country>\n'+
+      '<groundspeak:short_description html="True">'+xmlEsc('Final (gelöst): '+fmtC(c.lat,c.lon))+'</groundspeak:short_description>\n'+
+      '<groundspeak:long_description html="True">'+xmlEsc(html)+'</groundspeak:long_description>\n'+
+      '<groundspeak:encoded_hints>'+xmlEsc(c.hint||'')+'</groundspeak:encoded_hints>\n</groundspeak:cache>\n</wpt>';});
+  const gpx='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.0" creator="Fundkarte" xmlns="http://www.topografix.com/GPX/1/0" xmlns:groundspeak="http://www.groundspeak.com/cache/1/0/1">\n<name>Finals</name>\n<desc>Gelöste Rätsel aus der Wissensdatenbank</desc>\n<time>'+now+'</time>\n'+wpts.join('\n')+'\n</gpx>\n';
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([gpx],{type:'application/gpx+xml'}));
+  a.download='finals-'+now.slice(0,10)+'.gpx';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);
+  $('solmsg').textContent=list.length+' Finals exportiert';
+}
+$('gpxout').onclick=exportFinals;
 $('csvin').onchange=async ev=>{const f=ev.target.files[0];ev.target.value='';if(!f)return;
   try{const rows=parseCSV((await f.text()).replace(/^﻿/,'')),h=rows[0].map(x=>x.trim().toLowerCase()),col=n=>h.findIndex(x=>x.startsWith(n));
-    const ci={code:col('gc-code'),name:col('name'),st:col('status'),dt:col('d/t'),typ:col('rätseltyp'),l:col('listing'),fin:col('final')};
+    const ci={code:col('gc-code'),name:col('name'),st:col('status'),dt:col('d/t'),typ:col('rätseltyp'),l:col('listing'),fin:col('final'),o:col('owner'),weg:col('lösungsweg'),tipp:col('fallstricke'),r:col('reihe')};
+    const txt=(r,i)=>i>=0?(r[i]||'').trim():'';
     if(ci.code<0||ci.st<0||ci.fin<0)throw new Error('Spalten GC-Code, Status, Final-Koordinaten nicht gefunden');
     const caches=[];
     for(const r of rows.slice(1)){const st=(r[ci.st]||'').trim().toLowerCase();if(!['gelöst','später','offen','unklar'].includes(st))continue;
       const fin=parseCoord(r[ci.fin]),lst=ci.l>=0?parseCoord(r[ci.l]):null,pt=fin||lst;if(!pt)continue;
-      caches.push({code:(r[ci.code]||'').trim(),name:(r[ci.name]||'').trim(),status:st,dt:ci.dt>=0?(r[ci.dt]||'').trim():'',typ:ci.typ>=0?(r[ci.typ]||'').trim():'',lat:pt[0],lon:pt[1],final:!!fin});}
+      caches.push({code:(r[ci.code]||'').trim(),name:(r[ci.name]||'').trim(),status:st,dt:ci.dt>=0?(r[ci.dt]||'').trim():'',typ:ci.typ>=0?(r[ci.typ]||'').trim():'',lat:pt[0],lon:pt[1],final:!!fin});
+      const c=caches[caches.length-1],hint=restText(r[ci.fin]);
+      if(txt(r,ci.o))c.owner=txt(r,ci.o);if(hint)c.hint=hint;if(txt(r,ci.weg))c.weg=txt(r,ci.weg);if(txt(r,ci.tipp))c.tipp=txt(r,ci.tipp);if(txt(r,ci.r))c.reihe=txt(r,ci.r);}
     const o={v:1,quelle:'Geocaching Wissensdatenbank',stand:new Date().toISOString().slice(0,10),caches};
     try{localStorage.setItem('lk_loesungen',JSON.stringify(o));}catch(e){}setSols(o);
     const c=ghConf();
@@ -176,7 +208,7 @@ function draw(fit){
     if(f.sol){const c=f.sol;
       return new L.ShapeMarker([f.lat,f.lon],{shape:shapeOf(f.type),radius:style.size+2,weight:2,color:'#000',fillColor:colorOf(f.type),fillOpacity:1})
         .bindPopup('<b>'+esc(c.name||c.code)+'</b><br><a href="https://coord.info/'+esc(c.code)+'" target="_blank" rel="noopener">'+esc(c.code)+'</a>'+(c.dt?' · '+esc(c.dt):'')+
-          '<br>Status: <b>'+esc(c.status)+'</b>'+(c.typ?'<br><small>'+esc(c.typ)+'</small>':'')+
+          '<br>Status: <b>'+esc(c.status)+'</b>'+(c.typ?'<br><small>'+esc(c.typ)+'</small>':'')+(c.hint?'<br><small><b>Hinweis:</b> '+esc(c.hint)+'</small>':'')+
           '<br>'+(c.final?'Final':'Listing')+': <b>'+fmtC(c.lat,c.lon)+'</b><br><a href="https://www.google.com/maps/dir/?api=1&destination='+c.lat+','+c.lon+'" target="_blank" rel="noopener">Navigation starten</a>');}
     return new L.ShapeMarker([f.lat,f.lon],{shape:shapeOf(f.type),radius:style.size,weight:1.5,color:'#fff',fillColor:colorOf(f.type),fillOpacity:.9})
       .bindPopup('<b>'+esc(f.name||f.code)+'</b><br>'+(f.code&&/^GC/.test(f.code)?'<a href="https://coord.info/'+esc(f.code)+'" target="_blank" rel="noopener">'+esc(f.code)+'</a> · ':'')+
