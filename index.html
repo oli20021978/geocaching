@@ -68,6 +68,15 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.88rem}
   .go{grid-column:2; text-align:left; margin-top:.35rem}
 }
 @media (prefers-reduced-motion:reduce){a.row{transition:none}}
+.login{margin:0 0 2.5rem;padding:1rem 1.1rem;border:1px solid var(--line);border-radius:.9rem;background:var(--card)}
+.login b{font-weight:600}
+.login form,.login .on{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.6rem}
+.login input{flex:1;min-width:12rem;font:inherit;font-size:16px;padding:.45rem .6rem;border:1px solid var(--line);border-radius:.5rem;background:var(--paper);color:var(--ink)}
+.login button{font:inherit;font-size:.95rem;padding:.45rem .9rem;border-radius:.5rem;border:1px solid var(--water);background:var(--water);color:#fff;cursor:pointer}
+.login button.alt{background:none;color:var(--water)}
+.login small{display:block;color:var(--muted);margin-top:.5rem;font-size:.85rem}
+#lmsg{color:var(--muted);font-size:.9rem}
+.login [hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -76,6 +85,20 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.88rem}
     <h1>Karten &amp; Werkzeuge<span class="pin" aria-hidden="true"></span></h1>
     <p>Meine Seiten rund um Geocaching, Karten und Fotos – alles an einem Ort.</p>
   </header>
+
+  <section class="login" id="login" aria-live="polite">
+    <div id="lhead"><b>Anmeldung</b> <span id="lstate">…</span></div>
+    <form id="lform" hidden>
+      <input id="ltoken" type="password" autocomplete="current-password" placeholder="GitHub-Token (github_pat_…)" aria-label="GitHub-Token">
+      <button type="submit">Anmelden</button>
+    </form>
+    <div class="on" id="lon" hidden>
+      <button class="alt" id="llink" type="button">Link für weiteres Gerät kopieren</button>
+      <button class="alt" id="lout" type="button">Abmelden</button>
+    </div>
+    <span id="lmsg"></span>
+    <small id="lhelp" hidden>Der Token ist dein Schlüssel zum privaten Repo landkreise-daten. Ohne Anmeldung zeigt die Fundkarte keine Funde und keine Finals, und die Landkreise-Seite synchronisiert nicht. Beim Abmelden werden Token und zwischengespeicherte Daten von diesem Gerät gelöscht.</small>
+  </section>
 
   <ul>
     <li>
@@ -127,5 +150,38 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.88rem}
 
   <footer>Weitere Seiten kommen dazu.</footer>
 </main>
+<script>
+// Anmeldung = Sync-Token für das private Repo (dieselbe Einstellung wie auf der Landkreise-Seite)
+const KEY='lk_gh',REPO='oli20021978/landkreise-daten',PATH='daten.json';
+const $=id=>document.getElementById(id);
+const b64e=t=>btoa(unescape(encodeURIComponent(t))),b64d=t=>decodeURIComponent(escape(atob(t)));
+const cfg=()=>{try{return JSON.parse(localStorage.getItem(KEY)||'null');}catch(e){return null;}};
+const msg=t=>{$('lmsg').textContent=t;};
+function show(){const c=cfg(),on=!!(c&&c.token);
+  $('lstate').textContent=on?'– angemeldet ✓':'– nicht angemeldet';
+  $('lform').hidden=on;$('lon').hidden=!on;$('lhelp').hidden=on;}
+async function login(token,repo){
+  msg('prüfe …');
+  try{const r=await fetch('https://api.github.com/repos/'+repo,{headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+token},cache:'no-store'});
+    if(r.status===401){msg('Token ungültig oder abgelaufen.');return;}
+    if(!r.ok){msg('Kein Zugriff auf '+repo+' (Fehler '+r.status+'). Ist das Repo beim Token ausgewählt?');return;}
+    const j=await r.json();
+    if(j.permissions&&j.permissions.push===false){msg('Token kann nur lesen. Bitte Contents auf „Read and write“ stellen.');return;}
+    const old=cfg()||{};localStorage.setItem(KEY,JSON.stringify({repo,path:old.path||PATH,token}));
+    $('ltoken').value='';msg('Angemeldet.');show();
+  }catch(e){msg('Keine Verbindung zu GitHub.');}}
+$('lform').onsubmit=ev=>{ev.preventDefault();const t=$('ltoken').value.trim();if(t)login(t,REPO);else msg('Bitte Token einfügen.');};
+$('lout').onclick=()=>{
+  if(localStorage.getItem('lk_dirty')==='1'&&!confirm('Auf diesem Gerät gibt es noch nicht synchronisierte Funde. Trotzdem abmelden? Sie gehen dann verloren.'))return;
+  ['lk_gh','lk_funde','lk_dirty','lk_synced','lk_loesungen'].forEach(k=>localStorage.removeItem(k));
+  msg('Abgemeldet, Daten von diesem Gerät gelöscht.');show();};
+$('llink').onclick=async()=>{const c=cfg();if(!c)return;
+  const url=location.origin+location.pathname+'#sync='+encodeURIComponent(b64e(JSON.stringify(c)));
+  try{await navigator.clipboard.writeText(url);msg('Link kopiert. Nur an dich selbst schicken – er enthält den Token.');}catch(e){prompt('Link kopieren (enthält den Token):',url);}};
+// Anmeldung per Link vom anderen Gerät: #sync=… übernehmen und sofort aus der Adresse entfernen
+{const m=location.hash.match(/^#sync=(.+)$/);if(m){history.replaceState(null,'',location.pathname+location.search);
+  try{const c=JSON.parse(b64d(decodeURIComponent(m[1])));if(c&&c.token)login(c.token,c.repo||REPO);}catch(e){msg('Link ist ungültig.');}}}
+show();
+</script>
 </body>
 </html>

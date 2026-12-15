@@ -191,8 +191,11 @@ $('loc').onclick=()=>{map.locate({setView:true,maxZoom:13});};
 let me=null;map.on('locationfound',e=>{if(!me)me=L.circleMarker(e.latlng,{radius:8,color:'#1976d2',weight:3,fillColor:'#90caf9',fillOpacity:1}).addTo(map);else me.setLatLng(e.latlng);});
 map.on('locationerror',()=>status('Standort nicht verfügbar',true));
 $('hide').onclick=()=>{const b=$('barbody'),h=b.style.display==='none';b.style.display=h?'':'none';$('hide').textContent=h?'▲':'▼';$('bar').classList.toggle('min',!h);};
-setData(readLocal());
-readRemote().then(o=>{if(o)setData(o);}).catch(()=>{});
-readSolutions().catch(()=>{});
-pullStyle().catch(()=>{});
+// Ohne Anmeldung (Sync-Token) keine Funde und keine Finals anzeigen
+if(ghConf()&&ghConf().token){
+  setData(readLocal());
+  readRemote().then(o=>{if(o)setData(o);}).catch(()=>{});
+  readSolutions().catch(()=>{});
+  pullStyle().catch(()=>{});
+}else{['gpxout','csvin'].forEach(i=>{if($(i))$(i).disabled=true;});status('Nicht angemeldet. Bitte auf der <a href="./">Startseite</a> mit dem Token anmelden.');}
 </script></body></html>

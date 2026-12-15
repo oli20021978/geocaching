@@ -278,7 +278,7 @@ let ghSha=null,ghTimer=null;
 const gh=t=>{$('ghmsg').textContent=t;syncState();};
 function syncState(){const c=ghCfg(),on=!!(c&&c.token);
   $('ghstate').textContent=on?'– verbunden':'– aus (nur dieses Gerät)';
-  $('syncdot').textContent=on?'☁ Sync an':'☁ Sync aus';$('syncdot').style.opacity=on?1:.6;}
+  $('syncdot').textContent=on?'☁ angemeldet':'☁ nicht angemeldet';$('syncdot').style.opacity=on?1:.6;}
 $('syncdot').onclick=ev=>{ev.preventDefault();const p=$('panel');if(p.style.display!=='flex')$('tgl').click();$('ghbox').open=true;$('ghbox').scrollIntoView();};
 // Zusammenführen: neuere GPX gewinnt, Zwischen-Funde von beiden Seiten bleiben
 // a = dieses Gerät, b = GitHub; since = letzter Abgleich (ältere Einträge, die hier fehlen, wurden hier gelöscht)
