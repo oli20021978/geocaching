@@ -26,6 +26,8 @@ button{cursor:pointer;padding:4px 10px}
 #bar.min #msg{display:none}
 #bar.min #hide{background:rgba(0,0,0,.85);color:#fff;border:0;border-radius:6px;padding:6px 10px}
 #bar a{color:#9cd3ff}
+.locbtn a{font-size:20px;line-height:30px!important;width:34px!important;height:34px!important;background:#fff;color:#1976d2!important;text-decoration:none}
+.locbtn a.busy{color:#999!important}
 </style></head><body>
 <div id="bar">
 <div id="bhead"><button id="hide" title="Ein-/ausblenden">▲</button><span id="msg">Lade…</span></div>
@@ -187,9 +189,16 @@ map=L.map('map',{preferCanvas:true}).setView([51.1657,10.4515],6);
 L.tileLayer('https://{s}.tile.openstreetmap.de/tiles/osmde/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
 $('q').oninput=()=>draw();$('year').onchange=()=>draw(true);
 $('fit').onclick=()=>draw(true);
-$('loc').onclick=()=>{map.locate({setView:true,maxZoom:13});};
-let me=null;map.on('locationfound',e=>{if(!me)me=L.circleMarker(e.latlng,{radius:8,color:'#1976d2',weight:3,fillColor:'#90caf9',fillOpacity:1}).addTo(map);else me.setLatLng(e.latlng);});
-map.on('locationerror',()=>status('Standort nicht verfügbar',true));
+function locate(){const b=document.querySelector('.locbtn a');if(b)b.classList.add('busy');map.locate({setView:true,maxZoom:15,enableHighAccuracy:true,timeout:15000});}
+$('loc').onclick=locate;
+const LocCtl=L.Control.extend({options:{position:'bottomright'},onAdd(){const d=L.DomUtil.create('div','leaflet-bar locbtn'),a=L.DomUtil.create('a','',d);a.href='#';a.title='Mein Standort';a.setAttribute('role','button');a.innerHTML='&#9678;';L.DomEvent.disableClickPropagation(d);L.DomEvent.on(a,'click',e=>{L.DomEvent.preventDefault(e);locate();});return d;}});
+new LocCtl().addTo(map);
+let me=null,meAcc=null;
+map.on('locationfound',e=>{document.querySelector('.locbtn a')?.classList.remove('busy');
+  if(!me){meAcc=L.circle(e.latlng,{radius:e.accuracy,color:'#1976d2',weight:1,fillOpacity:.1,interactive:false}).addTo(map);me=L.circleMarker(e.latlng,{radius:8,color:'#1976d2',weight:3,fillColor:'#90caf9',fillOpacity:1}).addTo(map);}
+  else{me.setLatLng(e.latlng);meAcc.setLatLng(e.latlng).setRadius(e.accuracy);}
+  me.bindPopup('<b>Mein Standort</b><br>±'+Math.round(e.accuracy)+' m');});
+map.on('locationerror',e=>{document.querySelector('.locbtn a')?.classList.remove('busy');status('Standort nicht verfügbar'+(e.code===1?' (Zugriff verweigert)':''),true);});
 $('hide').onclick=()=>{const b=$('barbody'),h=b.style.display==='none';b.style.display=h?'':'none';$('hide').textContent=h?'▲':'▼';$('bar').classList.toggle('min',!h);};
 setData(readLocal());
 readRemote().then(o=>{if(o)setData(o);}).catch(()=>{});
