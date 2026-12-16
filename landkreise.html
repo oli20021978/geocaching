@@ -160,14 +160,36 @@ map.on('moveend',()=>{try{const c=map.getCenter();localStorage.setItem('lk_view'
 map.on('click',()=>{$('sres').style.display='none';});
 L.tileLayer('https://{s}.tile.openstreetmap.de/tiles/osmde/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
 map.createPane('man').style.zIndex=650;
+// Staatsgrenze über den Kreisgrenzen, aber unter den Fund-Markern; klickt nicht (Popups der Kreise bleiben erreichbar)
+const gp=map.createPane('grenze');gp.style.zIndex=450;gp.style.pointerEvents='none';
 manLayer=L.layerGroup().addTo(map);
 loadLocal();
 status('Lade Kreisgrenzen…');
 // Kreisgrenzen: BKG VG250, Gebietsstand 01.01.2026 (401 Kreise), vereinfacht
 fetch('kreise.geojson')
   .then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
-  .then(d=>{feats=d.features;feats.forEach(f=>{f._bb=bbox(f.geometry);byId.set(f.properties.id,f);});render();})
+  .then(d=>{feats=d.features;feats.forEach(f=>{f._bb=bbox(f.geometry);byId.set(f.properties.id,f);});render();drawGrenze();})
   .catch(e=>status('GeoJSON-Fehler: '+e.message,true));
+
+// ---- Staatsgrenze: Kanten, die nur zu einem Kreis gehören, bilden den Außenrand Deutschlands ----
+function drawGrenze(){
+  const key=p=>p[0]+','+p[1],seen=new Map();
+  for(const f of feats){const g=f.geometry,polys=g.type==='Polygon'?[g.coordinates]:g.coordinates;
+    for(const poly of polys)for(const r of poly)for(let i=1;i<r.length;i++){
+      const a=key(r[i-1]),b=key(r[i]);if(a===b)continue;
+      const k=a<b?a+'|'+b:b+'|'+a;
+      if(seen.has(k))seen.delete(k);else seen.set(k,[r[i-1],r[i]]);}}
+  // Einzelkanten zu Linienzügen verketten
+  const adj=new Map();
+  for(const [k,[p,q]] of seen){for(const [u,v] of [[p,q],[q,p]]){const ku=key(u);if(!adj.has(ku))adj.set(ku,[]);adj.get(ku).push([k,v]);}}
+  const lines=[];
+  for(const [k0,[p0,q0]] of seen){if(!seen.has(k0))continue;seen.delete(k0);
+    const line=[[p0[1],p0[0]],[q0[1],q0[0]]];let cur=q0;
+    for(;;){const nx=(adj.get(key(cur))||[]).find(([k])=>seen.has(k));if(!nx)break;seen.delete(nx[0]);cur=nx[1];line.push([cur[1],cur[0]]);}
+    lines.push(line);}
+  L.polyline(lines,{pane:'grenze',interactive:false,color:'#fff',weight:6,opacity:.8}).addTo(map);
+  L.polyline(lines,{pane:'grenze',interactive:false,color:'#c62828',weight:3,opacity:1}).addTo(map);
+}
 
 // ---- Standort ----
 let mk=null,pos=null;
