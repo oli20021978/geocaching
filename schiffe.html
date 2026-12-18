@@ -871,7 +871,7 @@ class Sc{
   constructor(key,radar){
     this.key=key;this.radar=radar;this.id=null;this.gen=0;this.vis=false;this.w=0;this.h=0;
     this.st=new Array(N*N).fill(0);this.tapOK=new Array(N*N).fill(false);this.onTap=null;
-    this.ships=new Map();this.markers=new Map();this.em=new Map();this.anims=[];this.t=0;this.wf=0;
+    this.ships=new Map();this.markers=new Map();this.em=new Map();this.anims=[];this.temp=new Set();this.t=0;this.wf=0;
     this.az=0;this.el=ELEVS[0];this.tgtE=ELEVS[0];this.elIdx=0;this.shake=0;this.flash=0;
     // DOM
     this.wrap=document.createElement('div');this.wrap.className='three'+(radar?' radar':'');
@@ -983,6 +983,8 @@ class Sc{
     this.gen++;
     this.ships.forEach(s=>this.rmShip(s));this.ships.clear();
     this.markers.forEach(m=>m.forEach(o=>this.scene.remove(o)));this.markers.clear();
+    this.temp.forEach(o=>{this.scene.remove(o);if(o.userData.own){o.geometry.dispose();o.material.dispose();}else o.children.forEach(c=>c.material&&c.material.dispose());});
+    this.temp.clear();this.flash=0;this.shake=0;this.light.intensity=0;
     this.em.clear();this.anims=[];this.st.fill(0);
     this.fire.clear();this.drops.clear();this.smoke.clear();
   }
@@ -1040,21 +1042,21 @@ class Sc{
   shell(x,z,cb){
     const m=new THREE.Mesh(shellGeo,shellMat);
     const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex,color:0xffa040,blending:THREE.AdditiveBlending,depthWrite:false,transparent:true}));sp.scale.set(.9,.9,1);m.add(sp);
-    this.scene.add(m);
+    this.scene.add(m);this.temp.add(m);
     const sx=x-4,sz=z+9;let p=0;const gen=this.gen;
     this.anims.push(dt=>{
       p+=dt/.45;const q=Math.min(p,1);
       m.position.set(lerp(sx,x,q),lerp(8,.15,q*q),lerp(sz,z,q));
       if(this.fire&&Math.random()<.9)this.drops.emit(m.position.x,m.position.y,m.position.z,rnd(-.3,.3),rnd(-.3,.3),rnd(-.3,.3),.35,1,.7,.3);
-      if(p>=1){this.scene.remove(m);m.material===shellMat&&sp.material.dispose();if(gen===this.gen)cb();return true;}
+      if(p>=1){this.scene.remove(m);this.temp.delete(m);sp.material.dispose();if(gen===this.gen)cb();return true;}
       return false;
     });
   }
   ring(x,z,color,dur,maxS){
     const m=new THREE.Mesh(ringGeo(.2,.3),new THREE.MeshBasicMaterial({color,transparent:true,opacity:1,depthWrite:false,blending:THREE.AdditiveBlending}));
-    m.position.set(x,.15,z);this.scene.add(m);let p=0;
+    m.position.set(x,.15,z);m.userData.own=true;this.scene.add(m);this.temp.add(m);let p=0;
     this.anims.push(dt=>{p+=dt/dur;const s=1+p*maxS;m.scale.set(s,1,s);m.material.opacity=Math.max(0,1-p);
-      if(p>=1){this.scene.remove(m);m.geometry.dispose();m.material.dispose();return true;}return false;});
+      if(p>=1){this.scene.remove(m);this.temp.delete(m);m.geometry.dispose();m.material.dispose();return true;}return false;});
   }
   splash(x,z){
     this.ring(x,z,0xcdeeff,.8,5);
