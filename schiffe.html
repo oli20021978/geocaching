@@ -336,15 +336,20 @@ function render(){
   const a=$('#app');a.replaceChildren();
   a.className=(S.screen==='battle'||S.screen==='over')?'wide':'';
   if(S.screen!==lastScreen){a.style.animation='none';void a.offsetWidth;a.style.animation='';lastScreen=S.screen;}
-  if(S.lost){
-    const b=el('div','banner');b.appendChild(el('div',null,'Die Verbindung zum Mitspieler wurde getrennt.'));
-    b.appendChild(btn('Zum Menü',toMenu));a.appendChild(b);
+  if(S.mode==='online'&&S.screen!=='menu'&&S.screen!=='online'&&(S.mismatch||S.net!=='up')){
+    const b=el('div','banner');
+    b.appendChild(el('div',null,S.mismatch||'Keine Verbindung zum Mitspieler. Ich verbinde neu, dein Spielstand bleibt gespeichert.'));
+    if(!S.mismatch&&S.status)b.appendChild(el('div','muted',S.status));
+    b.appendChild(btn(S.mismatch?'Spielstand verwerfen':'Zum Menü',()=>{if(S.mismatch)clearGame();toMenu();}));
+    a.appendChild(b);
   }
   ({menu:vMenu,localsetup:vLocalSetup,online:vOnline,pass:vPass,place:vPlace,wait:vWait,battle:vBattle,over:vOver})[S.screen](a);
+  saveGame();
   fx={enemy:-1,own:-1};
 }
 function toMenu(){
-  try{S.peer&&S.peer.destroy();}catch(e){}
+  netClose();
+  if(S.mode==='online'&&(!S.me||S.screen==='over'||S.mismatch))clearGame();
   S={screen:'menu'};
   history.replaceState(null,'',location.pathname+location.search);
   render();
@@ -374,6 +379,17 @@ function vMenu(a){
   a.appendChild(hero());
   a.appendChild(el('h1',null,'Schiffe versenken'));
   a.appendChild(el('p','muted center','Flotte verstecken, Koordinaten raten, den Gegner versenken. 10 × 10 Felder, fünf Schiffe.'));
+  const sv=loadGame();
+  if(sv&&sv.screen!=='over'){
+    const rc=el('div','card');
+    rc.appendChild(el('b',null,'Laufendes Online-Spiel'));
+    const ph=sv.screen==='battle'?(sv.myTurn?'du bist dran':'Gegner ist dran'):sv.screen==='wait'?'Flotte steht, warte auf den Mitspieler':'Flotte wird platziert';
+    rc.appendChild(el('div','muted','Code '+sv.code+' · '+ph));
+    const rr=el('div');
+    rr.appendChild(btn('Fortsetzen',()=>resumeGame(sv)));
+    rr.appendChild(btn('Verwerfen',()=>{clearGame();render();},'alt'));
+    rc.appendChild(rr);a.appendChild(rc);
+  }
   a.appendChild(bigBtn('📡','Zwei Geräte (online)','Jeder am eigenen Handy. Spiel erstellen, Link schicken, los.',()=>{S={screen:'online',role:null};render();}));
   a.appendChild(bigBtn('📱','Ein Gerät (abwechselnd)','Handy hin- und herreichen. Geht auch ohne Internet.',()=>{S={screen:'localsetup'};render();},'alt'));
   const card=el('div','card');
@@ -488,13 +504,13 @@ function sunkList(){
 function vBattle(a){
   const local=S.mode==='local';
   const me=local?S.p[S.cur]:S.me;
-  const canShoot=local?!S.locked:(S.myTurn&&!S.pending);
+  const canShoot=local?!S.locked:(S.myTurn&&S.pending<0);
   const sl=sunkList(),deadEnemy=new Set(sl.map(s=>s.name));
   const deadOwn=new Set(me.board.ships.map((s,i)=>s&&isSunk(s)?FLEET[i].name:null).filter(Boolean));
   const two=el('div','two'),left=el('div'),right=el('div');
   let pill;
   if(local)pill=S.locked?['wait','Daneben – Gerät weitergeben']:['go',me.name+' – Feuer frei!'];
-  else pill=canShoot?['go','Du bist dran – Feuer frei!']:S.pending?['wait','Schuss unterwegs …']:['wait','Gegner zielt …'];
+  else pill=canShoot?['go','Du bist dran – Feuer frei!']:S.pending>=0?['wait','Schuss unterwegs …']:['wait','Gegner zielt …'];
   left.appendChild(el('div','pill '+pill[0],pill[1]));
   left.appendChild(el('p','status',S.msg||''));
   if(local&&S.locked)left.appendChild(btn('Weiter – Gerät übergeben',()=>{S.cur=1-S.cur;S.locked=false;S.msg='';S.phase='battle';S.screen='pass';render();}));
@@ -524,7 +540,143 @@ function fireLocal(i){
 const PREFIX='schiffe-versenken-oli-';
 const ALPHA='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const genCode=()=>Array.from({length:5},()=>ALPHA[rnd(ALPHA.length)]).join('');
-function send(m){try{S.conn&&S.conn.open&&S.conn.send(m);}catch(e){}}
+const SAVE_KEY='sv_game_v1';
+const genId=()=>Math.random().toString(36).slice(2,10);
+const NET={peer:null,conn:null,timer:null,gen:0,last:0};
+const NET_ERR=['network','server-error','socket-error','socket-closed','unavailable-id','disconnected'];
+
+/* Spielstand sichern und wiederherstellen */
+function saveGame(){
+  if(S.mode!=='online'||!S.me||!S.code||S.mismatch||!['place','wait','battle'].includes(S.screen))return;
+  try{
+    localStorage.setItem(SAVE_KEY,JSON.stringify({v:1,role:S.role,code:S.code,nid:S.nid||null,screen:S.screen,
+      ships:S.me.board.ships.map(s=>s&&{cells:s.cells,h:s.h,hits:s.hits}),got:S.me.board.got,shots:S.me.shots,
+      myTurn:!!S.myTurn,pending:S.pending==null?-1:S.pending,iReady:!!S.iReady,oppReady:!!S.oppReady,started:!!S.started,first:S.first||null,
+      extra:OPT.extra,sunkShips:S.sunkShips||[],msg:S.msg||'',winner:S.winner||null,pl:S.pl||null,t:Date.now()}));
+  }catch(e){}
+}
+function loadGame(){
+  try{
+    const j=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');
+    if(!j||j.v!==1||!j.code||Date.now()-j.t>7*864e5)return null;
+    return j;
+  }catch(e){return null;}
+}
+function clearGame(){try{localStorage.removeItem(SAVE_KEY);}catch(e){}}
+function resumeGame(j){
+  netClose();
+  const b=mkBoard();
+  j.ships.forEach((s,i)=>{if(s){b.ships[i]={cells:s.cells,h:s.h,hits:s.hits};s.cells.forEach(c=>b.occ[c]=i);}});
+  b.got=j.got.slice();
+  OPT.extra=!!j.extra;
+  S={screen:j.screen,mode:'online',role:j.role,code:j.code,nid:j.nid,gid:++GID,fresh:false,codeLocked:true,net:'down',status:'Verbinde …',
+    me:{board:b,shots:j.shots},myTurn:j.myTurn,pending:j.pending,iReady:j.iReady,oppReady:j.oppReady,started:j.started,first:j.first,
+    sunkShips:j.sunkShips||[],msg:j.msg||'',winner:j.winner,pl:j.pl||{sel:0,h:true},pmsg:''};
+  render();netConnect();
+  wake();
+}
+async function wake(){try{S.wakeLock=await navigator.wakeLock.request('screen');}catch(e){}}
+
+/* Verbindung (mit automatischem Wiederverbinden) */
+function send(m){try{if(NET.conn&&NET.conn.open)NET.conn.send(m);}catch(e){}}
+function netClose(){
+  NET.gen++;clearTimeout(NET.timer);NET.timer=null;
+  const c=NET.conn,p=NET.peer;NET.conn=null;NET.peer=null;
+  try{c&&c.close();}catch(e){}
+  try{p&&p.destroy();}catch(e){}
+}
+function netStatus(t){S.status=t;if(S.screen==='online'||S.net!=='up')render();}
+function netConnect(){
+  netClose();
+  const gen=NET.gen,alive=()=>gen===NET.gen;
+  const retry=ms=>{clearTimeout(NET.timer);NET.timer=setTimeout(()=>{if(alive())netConnect();},ms);};
+  if(typeof Peer==='undefined'){netStatus('Online-Bibliothek konnte nicht geladen werden (Internet?).');return;}
+  let peer;
+  try{peer=new Peer(S.role==='host'?PREFIX+S.code:undefined);}
+  catch(e){netStatus('Verbindung konnte nicht gestartet werden.');retry(4000);return;}
+  NET.peer=peer;
+  if(S.role==='host'){
+    peer.on('open',()=>{if(alive())netStatus('Warte auf den Mitspieler …');});
+    peer.on('connection',c=>{
+      if(!alive())return;
+      if(!(NET.conn&&NET.conn.open)){attach(c);return;}
+      // Laufende Verbindung: Neuverbindung nur annehmen, wenn sie zum selben Spiel gehört
+      let first=true;
+      c.on('data',m=>{
+        if(!first||!alive())return;first=false;
+        if(m&&m.t==='hello'&&S.nid&&m.nid===S.nid){
+          const old=NET.conn;NET.conn=null;try{old&&old.close();}catch(e){}
+          attach(c);NET.last=Date.now();onData(m);
+        }else try{c.close();}catch(e){}
+      });
+    });
+    peer.on('disconnected',()=>{if(alive()){try{peer.reconnect();}catch(e){}}});
+    peer.on('error',e=>{
+      if(!alive())return;
+      if(e.type==='unavailable-id'&&!S.codeLocked&&!S.me){S.code=genCode();render();retry(300);return;}
+      if(NET_ERR.includes(e.type)){netStatus('Verbinde neu …');retry(3000);}
+      else netStatus('Fehler: '+e.type);
+    });
+  }else{
+    peer.on('open',()=>{
+      if(!alive())return;
+      attach(peer.connect(PREFIX+S.code,{reliable:true}));
+      netStatus('Verbinde mit '+S.code+' …');
+      clearTimeout(NET.timer);
+      NET.timer=setTimeout(()=>{if(alive()&&!(NET.conn&&NET.conn.open))netConnect();},10000);
+    });
+    peer.on('error',e=>{
+      if(!alive())return;
+      if(e.type==='peer-unavailable'){netStatus(S.fresh?'Kein Spiel mit diesem Code gefunden. Ich versuche es weiter …':'Mitspieler ist noch nicht online. Ich versuche es weiter …');retry(3000);}
+      else if(NET_ERR.includes(e.type)){netStatus('Verbinde neu …');retry(3000);}
+      else netStatus('Fehler: '+e.type);
+    });
+  }
+}
+function attach(c){
+  const gen=NET.gen;NET.conn=c;NET.sent=false;
+  const ok=()=>gen===NET.gen&&NET.conn===c;
+  const up=()=>{if(ok())onUp();};
+  if(c.open)up();else c.on('open',up);
+  c.on('data',m=>{if(ok()){NET.last=Date.now();onData(m);}});
+  const down=()=>{if(ok())onDown();};
+  c.on('close',down);c.on('error',down);
+}
+function onUp(){
+  NET.last=Date.now();S.net='up';S.codeLocked=true;
+  clearTimeout(NET.timer);NET.timer=null;
+  if(S.fresh){
+    if(S.role==='host'){S.nid=genId();S.fresh=false;initOnline();send({t:'init',nid:S.nid});}
+    else initOnline();
+    return;
+  }
+  NET.sent=true;send({t:'hello',nid:S.nid||null});
+  render();
+}
+function onDown(){
+  if(S.mode!=='online'||S.mismatch)return;
+  const c=NET.conn;NET.conn=null;try{c&&c.close();}catch(e){}
+  S.net='down';render();
+  clearTimeout(NET.timer);
+  NET.timer=setTimeout(()=>{if(S.mode==='online'&&S.net==='down'&&!S.mismatch)netConnect();},1200);
+}
+function mismatch(txt){S.mismatch=txt;netClose();render();}
+function resync(){
+  if(S.pending>=0)send({t:'shot',i:S.pending});
+  if(S.iReady&&S.screen!=='battle'&&S.screen!=='over')send({t:'ready'});
+  if(S.role==='host'&&S.started&&S.screen==='battle')send({t:'start',first:S.first,extra:OPT.extra});
+}
+setInterval(()=>{
+  if(S.mode!=='online'||S.net!=='up'||!NET.conn||!NET.conn.open)return;
+  send({t:'ping'});
+  if(Date.now()-NET.last>16000)onDown();
+},4000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||S.mode!=='online'||S.mismatch)return;
+  if(S.net==='up'&&Date.now()-NET.last>16000)onDown();
+  else if(S.net==='down'){clearTimeout(NET.timer);netConnect();}
+});
+
 function vOnline(a){
   const back=el('a','back','← Zurück');back.href='#';back.onclick=e=>{e.preventDefault();toMenu();};a.appendChild(back);
   a.appendChild(el('h2',null,'Zwei Geräte'));
@@ -551,78 +703,74 @@ function vOnline(a){
   a.appendChild(el('p','status',S.status||''));
 }
 function hostGame(){
-  try{S.peer&&S.peer.destroy();}catch(e){}
-  const code=genCode();
-  S={screen:'online',role:'host',code,status:'Warte auf den Mitspieler …',mode:'online'};
-  render();
-  if(typeof Peer==='undefined'){S.status='Online-Bibliothek konnte nicht geladen werden (Internet?).';render();return;}
-  const peer=new Peer(PREFIX+code);S.peer=peer;
-  peer.on('connection',c=>{if(S.conn){c.close();return;}setupConn(c);});
-  peer.on('error',e=>{
-    if(e.type==='unavailable-id'){hostGame();return;}
-    S.status='Fehler: '+e.type;render();
-  });
+  clearGame();netClose();
+  S={screen:'online',role:'host',mode:'online',code:genCode(),fresh:true,net:'down',status:'Warte auf den Mitspieler …',gid:++GID};
+  render();netConnect();
 }
 function joinGame(code){
-  try{S.peer&&S.peer.destroy();}catch(e){}
-  S={screen:'online',role:'guest',status:'Verbinde mit '+code+' …',mode:'online'};
-  render();
-  if(typeof Peer==='undefined'){S.status='Online-Bibliothek konnte nicht geladen werden (Internet?).';render();return;}
-  const peer=new Peer();S.peer=peer;
-  peer.on('open',()=>{
-    setupConn(peer.connect(PREFIX+code,{reliable:true}));
-    setTimeout(()=>{if(S.screen==='online'&&S.role==='guest'){S.status='Das dauert ungewöhnlich lange. Stimmt der Code? Ist das Spiel auf dem anderen Gerät noch offen?';render();}},15000);
-  });
-  peer.on('error',e=>{
-    S.status=e.type==='peer-unavailable'?'Kein Spiel mit diesem Code gefunden.':'Fehler: '+e.type;render();
-  });
+  clearGame();netClose();
+  S={screen:'online',role:'guest',mode:'online',code,fresh:true,net:'down',status:'Verbinde mit '+code+' …',gid:++GID};
+  render();netConnect();
 }
-function setupConn(c){
-  S.conn=c;
-  const go=()=>initOnline();
-  if(c.open)go();else c.on('open',go);
-  c.on('data',onData);
-  c.on('close',()=>{if(S.screen!=='menu'){S.lost=true;render();}});
-  c.on('error',()=>{S.lost=true;render();});
-}
-async function initOnline(){
-  Object.assign(S,{gid:++GID,screen:'place',me:{board:mkBoard(),shots:mkShots()},pl:{sel:0,h:true},pmsg:'',iReady:false,oppReady:!!S.oppReady,started:false,sunkShips:[],msg:'',pending:false});
-  try{S.wake=await navigator.wakeLock.request('screen');}catch(e){}
-  render();
+function initOnline(){
+  Object.assign(S,{gid:++GID,screen:'place',me:{board:mkBoard(),shots:mkShots()},pl:{sel:0,h:true},pmsg:'',iReady:false,oppReady:!!S.oppReady,started:false,first:null,sunkShips:[],msg:'',pending:-1,winner:null});
+  render();wake();
 }
 function maybeStart(){
   if(S.role==='host'&&S.iReady&&S.oppReady&&!S.started){
     S.started=true;
     const first=Math.random()<.5?'host':'guest';
-    send({t:'start',first,extra:OPT.extra});
+    S.first=first;
     beginBattle(first==='host');
+    send({t:'start',first,extra:OPT.extra});
   }
 }
 function beginBattle(myTurn){
-  S.myTurn=myTurn;S.pending=false;S.msg=myTurn?'Du fängst an.':'Der Gegner fängt an.';S.screen='battle';SFX.ping();render();
+  S.myTurn=myTurn;S.pending=-1;S.msg=myTurn?'Du fängst an.':'Der Gegner fängt an.';S.screen='battle';SFX.ping();render();
 }
 function fireOnline(i){
-  if(!S.myTurn||S.pending||S.me.shots[i])return;
-  S.pending=true;send({t:'shot',i});render();
+  if(!S.myTurn||S.pending>=0||S.me.shots[i])return;
+  S.pending=i;saveGame();send({t:'shot',i});render();
 }
 function onData(m){
-  if(!m||typeof m!=='object'||!S.me)return;
-  if(m.t==='ready'){S.oppReady=true;maybeStart();}
-  else if(m.t==='start'&&S.role==='guest'&&!S.started){
-    S.started=true;OPT.extra=!!m.extra;beginBattle(m.first==='guest');
+  if(!m||typeof m!=='object'||m.t==='ping')return;
+  if(m.t==='init'){
+    if(S.role!=='guest')return;
+    if(!S.fresh&&S.nid&&m.nid&&S.nid!==m.nid){mismatch('Dieser gespeicherte Spielstand gehört nicht zum Spiel des Gegenspielers.');return;}
+    S.nid=m.nid;S.fresh=false;saveGame();return;
   }
-  else if(m.t==='shot'&&S.screen==='battle'&&Number.isInteger(m.i)&&m.i>=0&&m.i<SZ){
-    const res=receive(S.me.board,m.i);if(!res)return;
-    send({t:'res',i:m.i,hit:res.hit,sunk:res.sunk,win:res.win});
+  if(m.t==='hello'){
+    if(S.fresh){mismatch('Der Gegenspieler setzt ein laufendes Spiel fort, aber auf diesem Gerät gibt es keinen passenden Spielstand.');return;}
+    if(S.nid&&m.nid&&S.nid!==m.nid){mismatch('Dieser gespeicherte Spielstand gehört nicht zum Spiel des Gegenspielers.');return;}
+    if(!S.nid&&m.nid)S.nid=m.nid;
+    if(!NET.sent){NET.sent=true;send({t:'hello',nid:S.nid||null});}
+    resync();return;
+  }
+  if(!S.me)return;
+  if(m.t==='ready'){S.oppReady=true;saveGame();maybeStart();}
+  else if(m.t==='start'&&S.role==='guest'&&!S.started){
+    S.started=true;OPT.extra=!!m.extra;S.first=m.first;beginBattle(m.first==='guest');
+  }
+  else if(m.t==='shot'&&Number.isInteger(m.i)&&m.i>=0&&m.i<SZ){
+    const b=S.me.board;
+    if(b.got[m.i]){ // Wiederholung nach Verbindungsabbruch: Ergebnis nur erneut senden
+      const o=b.occ[m.i],sh=o>=0?b.ships[o]:null;
+      send({t:'res',i:m.i,hit:o>=0,sunk:sh&&isSunk(sh)?{cells:sh.cells,name:FLEET[o].name}:null,win:b.ships.every(isSunk)});
+      return;
+    }
+    if(S.screen!=='battle')return;
+    const res=receive(b,m.i);
+    const reply={t:'res',i:m.i,hit:res.hit,sunk:res.sunk,win:res.win};
     fx.own=m.i;
     S.msg=resText(m.i,res,'Gegner schießt auf ');
-    if(res.win){gameOver('opp');return;}
-    shotFx(res,false);
+    if(res.win){saveGame();send(reply);gameOver('opp');return;}
     if(!(res.hit&&OPT.extra)){S.myTurn=true;S.msg+=' Du bist dran.';}
+    saveGame();send(reply);
+    shotFx(res,false);
     render();
   }
-  else if(m.t==='res'&&S.pending&&Number.isInteger(m.i)&&m.i>=0&&m.i<SZ){
-    S.pending=false;
+  else if(m.t==='res'&&S.pending===m.i&&Number.isInteger(m.i)&&m.i>=0&&m.i<SZ){
+    S.pending=-1;
     const res={hit:!!m.hit,sunk:m.sunk&&Array.isArray(m.sunk.cells)?m.sunk:null};
     applyShot(S.me.shots,m.i,res);
     if(res.sunk)S.sunkShips.push(res.sunk);
@@ -636,6 +784,7 @@ function onData(m){
 }
 function gameOver(w){
   S.winner=w;S.screen='over';S.iReady=false;S.oppReady=false;S.started=false;
+  clearGame();
   render();
   if(w==='me'){SFX.sunk();setTimeout(()=>{SFX.win();confetti();},500);}else{SFX.sunk();setTimeout(SFX.lose,500);}
 }
@@ -679,7 +828,8 @@ window.addEventListener('v3d-ready',()=>{
 /* Start: Beitritt per Link (…/schiffe#K7M2P) */
 {
   const m=location.hash.match(/^#([A-Za-z0-9]{5})$/);
-  if(m)joinGame(m[1].toUpperCase());else render();
+  const sv=loadGame();
+  if(m){const code=m[1].toUpperCase();if(sv&&sv.code===code&&sv.screen!=='over')resumeGame(sv);else joinGame(code);}else render();
 }
 </script>
 <script type="module">
