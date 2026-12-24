@@ -120,6 +120,15 @@ footer{margin-top:2.5rem; color:var(--muted); font-size:.88rem}
         <span class="go">oli20021978.github.io/geocaching/funde</span>
       </a>
     </li>
+    <li>
+      <a class="row" href="https://oli20021978.github.io/geocaching/naehe">
+        <span class="sym" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M16 27s-8-7.500-8-14a8 8 0 0 1 16 0c0 6.500-8 14-8 14z"/><circle cx="16" cy="13" r="2.800"/></svg>
+        </span>
+        <span><span class="t">In der Nähe</span><span class="d">Ungefundene Caches rund um den Standort, auch Premium</span></span>
+        <span class="go">oli20021978.github.io/geocaching/naehe</span>
+      </a>
+    </li>
     <li id="mloes" hidden>
       <a class="row" href="https://oli20021978.github.io/geocaching/loesungen">
         <span class="sym" aria-hidden="true">
@@ -193,7 +202,7 @@ async function login(token,repo){
 $('lform').onsubmit=ev=>{ev.preventDefault();const t=$('ltoken').value.trim();if(t)login(t,REPO);else msg('Bitte Token einfügen.');};
 $('lout').onclick=()=>{
   if(localStorage.getItem('lk_dirty')==='1'&&!confirm('Auf diesem Gerät gibt es noch nicht synchronisierte Funde. Trotzdem abmelden? Sie gehen dann verloren.'))return;
-  ['lk_gh','lk_funde','lk_dirty','lk_synced','lk_loesungen'].forEach(k=>localStorage.removeItem(k));
+  ['lk_gh','lk_funde','lk_dirty','lk_synced','lk_loesungen','lk_umkreis'].forEach(k=>localStorage.removeItem(k));
   msg('Abgemeldet, Daten von diesem Gerät gelöscht.');show();};
 $('llink').onclick=async()=>{const c=cfg();if(!c)return;
   const url=location.origin+location.pathname+'#sync='+encodeURIComponent(b64e(JSON.stringify(c)));

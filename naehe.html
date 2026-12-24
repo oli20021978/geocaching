@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Caches in der Nähe</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+html,body{height:100%;margin:0;font:14px sans-serif}
+body{display:flex;flex-direction:column;color:#1b1b1b;background:#fff}
+#bar{background:#222;color:#fff;padding:8px 12px;display:flex;flex-direction:column;gap:8px}
+#bar a{color:#9cd3ff}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#q{flex:1;min-width:120px;font-size:16px;padding:5px 6px}
+select{font-size:16px;padding:4px}
+button,.btn{cursor:pointer;padding:6px 10px;font:14px sans-serif;background:#e9e9ed;color:#000;border:1px solid #8f8f9d;border-radius:4px}
+button:disabled,.btn.off{opacity:.5;pointer-events:none}
+#types label{display:inline-flex;align-items:center;gap:4px;margin-right:8px;white-space:nowrap}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;border:1px solid #fff;flex:none}
+#main{flex:1;min-height:0;display:flex}
+#map{flex:1;min-width:0;background:#f8f9fa}
+#list{width:340px;overflow:auto;border-left:1px solid #ccc}
+.it{display:flex;gap:8px;align-items:center;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid #ddd;border-radius:0;padding:9px 10px}
+.it:hover{background:#f0f4f8}
+.it .n{flex:1;min-width:0;overflow-wrap:anywhere}
+.it small{color:#555}
+.it.off .n b{text-decoration:line-through}
+.it .km{white-space:nowrap;font-variant-numeric:tabular-nums}
+.note{padding:12px;color:#444;line-height:1.45}
+.locbtn a{font-size:20px;line-height:30px!important;width:34px!important;height:34px!important;color:#1976d2!important}
+@media (max-width:700px){#main{flex-direction:column}#map{flex:1 1 55%}#list{width:auto;flex:1 1 45%;border-left:0;border-top:1px solid #ccc}}
+</style></head><body>
+<div id="bar">
+<div class="row"><button id="more" aria-expanded="false">Einstellungen</button><span id="msg" style="flex:1" aria-live="polite">Lade…</span><button id="live" title="Offizielle Karte von geocaching.com an dieser Stelle öffnen">Live-Karte ↗</button></div>
+<div id="opts" hidden><div class="row"><input id="q" placeholder="Name oder GC-Code" aria-label="Suche">
+<select id="rad" aria-label="Umkreis"><option value="2">2 km</option><option value="5">5 km</option><option value="10" selected>10 km</option><option value="25">25 km</option><option value="50">50 km</option><option value="">alle</option></select></div>
+<div class="row" id="types" style="margin-top:8px"></div>
+<div class="row" style="margin-top:8px"><label class="btn" id="gpxlab">Pocket Query laden (GPX/ZIP)<input type="file" id="gpxin" accept=".gpx,.zip,.xml" multiple hidden></label><label><input type="checkbox" id="add"> zum Bestand hinzufügen</label></div>
+<small id="sync"></small></div>
+</div>
+<div id="main"><div id="map"></div><div id="list"></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function status(m,err){$('msg').innerHTML=m;$('msg').style.color=err?'#ffb4ab':'#fff';}
+
+const TYPES=[
+  ['Traditional Cache','Tradi','#2e7d32'],['Unknown Cache','Mystery','#1565c0'],['Multi-cache','Multi','#ef6c00'],
+  ['Virtual Cache','Virtual','#8e24aa'],['Earthcache','Earth','#795548'],['Letterbox Hybrid','Letterbox','#00897b'],
+  ['Event','Event','#d81b60'],['Wherigo Cache','Wherigo','#5e35b1'],['Webcam Cache','Webcam','#8e24aa'],['?','Sonstige','#757575']];
+const typeOf=t=>!t?'?':/event/i.test(t)?'Event':/unknown|mystery/i.test(t)?'Unknown Cache':TYPES.some(x=>x[0]===t)?t:'?';
+const tinfo=k=>TYPES.find(x=>x[0]===k);
+const fmtC=(lat,lon)=>{const f=(v,w,p,n)=>{let t=Math.round(Math.abs(v)*60000);const d=Math.floor(t/60000);return (v<0?n:p)+String(d).padStart(w,'0')+' '+((t-d*60000)/1000).toFixed(3).padStart(6,'0');};return f(lat,2,'N','S')+' '+f(lon,3,'E','W');};
+const km=d=>d<1000?Math.round(d)+' m':(d/1000).toFixed(1).replace('.',',')+' km';
+
+// ---- Daten: nur am Gerät und im privaten Repo, nie im öffentlichen ----
+// umkreis.json: {v:1, at, caches:[[code,lat,lon,typ,name,D,T,größe,owner,deaktiviert,hint]]}
+const KEY='lk_umkreis',PATH='umkreis.json';
+let store=null,found=new Set(),finals=new Map(),pos=null;
+const load=k=>{try{return JSON.parse(localStorage.getItem(k)||'null');}catch(e){return null;}};
+const conf=()=>{const c=load('lk_gh');return c&&c.token?c:null;};
+const b64e=t=>btoa(unescape(encodeURIComponent(t))),b64d=t=>decodeURIComponent(escape(atob(t.replace(/\n/g,''))));
+const ghUrl=(c,p)=>'https://api.github.com/repos/'+c.repo+'/contents/'+p;
+const ghHead=(c,a)=>({Accept:a||'application/vnd.github+json',Authorization:'Bearer '+c.token});
+async function ghGet(p){const c=conf(),u=ghUrl(c,p)+'?t='+Date.now();
+  const r=await fetch(u,{headers:ghHead(c),cache:'no-store'});
+  if(r.status===404)return {sha:undefined,data:null};if(!r.ok)throw new Error('GitHub antwortet '+r.status);
+  const j=await r.json();let t;
+  if(j.content)t=b64d(j.content);
+  else{const x=await fetch(u,{headers:ghHead(c,'application/vnd.github.raw+json'),cache:'no-store'});if(!x.ok)throw new Error('GitHub antwortet '+x.status);t=await x.text();} // ab 1 MB liefert GitHub den Inhalt nur roh
+  return {sha:j.sha,data:JSON.parse(t)};}
+function keep(o){store=o;try{localStorage.setItem(KEY,JSON.stringify(o));return true;}catch(e){return false;}}
+async function push(sha){const c=conf();
+  const r=await fetch(ghUrl(c,PATH),{method:'PUT',headers:ghHead(c),body:JSON.stringify({message:'Caches in der Nähe aktualisiert',content:b64e(JSON.stringify(store)),sha})});
+  if(!r.ok)throw new Error('GitHub antwortet '+r.status);}
+async function syncNow(){
+  try{const g=await ghGet(PATH),r=g.data&&g.data.v===1?g.data:null;
+    if(r&&(!store||r.at>store.at)){keep(r);draw(true);}
+    else if(store&&(!r||store.at>r.at))await push(g.sha);
+    $('sync').textContent=store?'Synchronisiert ✓':'';
+  }catch(e){$('sync').textContent='Sync fehlgeschlagen ('+e.message+'), Daten liegen nur auf diesem Gerät.';}
+}
+function setFinds(o){if(o&&o.v===2)found=new Set(o.gpx.map(g=>g[0]).concat(o.man.map(m=>m.code).filter(Boolean)));}
+function setSols(o){finals=new Map(((o&&o.caches)||[]).filter(c=>c.final).map(c=>[c.code,c]));}
+
+// ---- Pocket Query lesen ----
+async function unzipTexts(buf){
+  const u=new Uint8Array(buf),dv=new DataView(buf),td=new TextDecoder();let e=-1;
+  for(let i=u.length-22;i>=Math.max(0,u.length-65557);i--)if(dv.getUint32(i,true)===0x06054b50){e=i;break;}
+  if(e<0)throw new Error('ZIP-Datei nicht lesbar');
+  const n=dv.getUint16(e+10,true),out=[];let p=dv.getUint32(e+16,true);
+  for(let k=0;k<n&&dv.getUint32(p,true)===0x02014b50;k++){
+    const m=dv.getUint16(p+10,true),cs=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),xl=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),lo=dv.getUint32(p+42,true);
+    const name=td.decode(u.subarray(p+46,p+46+nl));p+=46+nl+xl+cl;
+    if(!/\.(gpx|xml)$/i.test(name))continue;
+    const ds=lo+30+dv.getUint16(lo+26,true)+dv.getUint16(lo+28,true),raw=u.subarray(ds,ds+cs);
+    let b;if(m===0)b=raw;
+    else if(m===8)b=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else continue;
+    out.push(td.decode(b));
+  }
+  return out;
+}
+function gpxCaches(text){
+  const x=new DOMParser().parseFromString(text,'text/xml'),res=[];
+  if(x.getElementsByTagName('parsererror').length)throw new Error('GPX-Datei nicht lesbar');
+  for(const w of x.getElementsByTagName('wpt')){
+    const lat=parseFloat(w.getAttribute('lat')),lon=parseFloat(w.getAttribute('lon'));if(!isFinite(lat)||!isFinite(lon))continue;
+    const kid=(p,t)=>{for(const c of p.children)if(c.localName===t)return c.textContent.trim();return '';};
+    const type=kid(w,'type'),code=kid(w,'name').toUpperCase();
+    if(!/^geocache/i.test(type)||!/^GC[0-9A-Z]+$/.test(code)||/found/i.test(kid(w,'sym')))continue; // Zusatz-Wegpunkte und eigene Funde
+    const g=[...w.children].find(c=>c.localName==='cache');
+    if(g&&/true/i.test(g.getAttribute('archived')||''))continue;
+    const k=t=>g?kid(g,t):'';
+    res.push([code,+lat.toFixed(6),+lon.toFixed(6),(type.split('|')[1]||k('type')).trim(),k('name')||kid(w,'urlname'),k('difficulty'),k('terrain'),k('container'),k('placed_by'),g&&/false/i.test(g.getAttribute('available')||'')?1:0,k('encoded_hints').slice(0,300)]);
+  }
+  return res;
+}
+$('gpxin').onchange=async ev=>{
+  const files=[...ev.target.files];ev.target.value='';if(!files.length)return;
+  try{status('Lese '+files.length+' Datei(en)…');
+    const m=new Map($('add').checked&&store?store.caches.map(c=>[c[0],c]):[]);let n=0;
+    for(const f of files)for(const t of /\.zip$/i.test(f.name)?await unzipTexts(await f.arrayBuffer()):[await f.text()])
+      for(const c of gpxCaches(t)){m.set(c[0],c);n++;}
+    if(!n){status('Keine ungefundenen Caches in der Datei',true);return;}
+    const ok=keep({v:1,at:Date.now(),caches:[...m.values()]});
+    draw(true);$('sync').textContent=ok?'Synchronisiere…':'Zu groß für den Speicher dieses Geräts, wird nur synchronisiert.';
+    await syncNow();
+  }catch(e){status('Fehler: '+esc(e.message),true);}
+};
+
+// ---- Karte und Liste ----
+let layer=null,marks=new Map(),me=null,acc=null;
+const map=L.map('map',{preferCanvas:true}).setView([51.1657,10.4515],6);
+L.tileLayer('https://{s}.tile.openstreetmap.de/tiles/osmde/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
+const off=new Set();
+function popup(c,d){const [code,lat,lon,typ,name,D,T,size,owner,dis,hint]=c,s=finals.get(code),z=s||{lat,lon};
+  return '<b>'+esc(name||code)+'</b><br><a href="https://coord.info/'+esc(code)+'" target="_blank" rel="noopener">'+esc(code)+'</a> · '+esc(tinfo(typeOf(typ))[1])+
+    (D?' · D'+esc(D)+'/T'+esc(T):'')+(size?' · '+esc(size):'')+(owner?'<br><small>von '+esc(owner)+'</small>':'')+(dis?'<br><b style="color:#b3261e">Zurzeit deaktiviert</b>':'')+
+    '<br>'+(s?'Final (gelöst)':'Listing')+': <b>'+fmtC(z.lat,z.lon)+'</b> · '+km(d)+(hint?'<details><summary>Hinweis</summary>'+esc(hint)+'</details>':'')+
+    '<br><a href="https://www.google.com/maps/dir/?api=1&destination='+z.lat+','+z.lon+'" target="_blank" rel="noopener">Navigation starten</a>';}
+function draw(fit){
+  if(layer){map.removeLayer(layer);layer=null;}marks.clear();$('list').textContent='';
+  if(!store){$('types').textContent='';status('Noch keine Caches geladen');
+    $('list').innerHTML='<div class="note"><b>So kommen die Caches hierher</b><br>1. Auf <a href="https://www.geocaching.com/pocket/" target="_blank" rel="noopener">geocaching.com eine Pocket Query</a> um deinen Ort anlegen (Premium, ohne eigene Funde).<br>2. Die ZIP herunterladen.<br>3. Hier unter „Einstellungen“ laden.</div>';return;}
+  const open=store.caches.filter(c=>!found.has(c[0])),present=new Set(open.map(c=>typeOf(c[3])));
+  $('types').innerHTML=TYPES.filter(t=>present.has(t[0])).map(t=>'<label><input type="checkbox" value="'+esc(t[0])+'"'+(off.has(t[0])?'':' checked')+'><span class="dot" style="background:'+t[2]+'"></span>'+esc(t[1])+'</label>').join('');
+  $('types').querySelectorAll('input').forEach(i=>i.onchange=()=>{i.checked?off.delete(i.value):off.add(i.value);draw();});
+  // Ohne Standort zählt die Mitte der geladenen Caches
+  const ref=pos||L.latLngBounds(store.caches.map(c=>[c[1],c[2]])).getCenter(),q=$('q').value.trim().toLowerCase(),r=+$('rad').value*1000||Infinity;
+  const at=c=>{const s=finals.get(c[0]);return s?[s.lat,s.lon]:[c[1],c[2]];};
+  const hit=open.map(c=>({c,p:at(c)})).map(o=>({...o,d:map.distance(ref,o.p)}))
+    .filter(o=>!off.has(typeOf(o.c[3]))&&(q?o.c[0].toLowerCase().includes(q)||o.c[4].toLowerCase().includes(q):o.d<=r)).sort((a,b)=>a.d-b.d);
+  layer=L.layerGroup(hit.map(({c,p,d})=>{const m=L.circleMarker(p,{radius:7,weight:finals.has(c[0])?3:1.5,color:finals.has(c[0])?'#fbc02d':'#fff',fillColor:tinfo(typeOf(c[3]))[2],fillOpacity:c[9]?.4:.95}).bindPopup(()=>popup(c,d));marks.set(c[0],m);return m;})).addTo(map);
+  for(const {c,p,d} of hit.slice(0,200)){const b=document.createElement('button');b.className='it'+(c[9]?' off':'');
+    b.innerHTML='<span class="dot" style="background:'+tinfo(typeOf(c[3]))[2]+'"></span><span class="n"><b>'+esc(c[4]||c[0])+'</b><br><small>'+esc(c[0])+(c[5]?' · D'+esc(c[5])+'/T'+esc(c[6]):'')+(c[7]?' · '+esc(c[7]):'')+(finals.has(c[0])?' · gelöst':'')+'</small></span><span class="km">'+km(d)+'</span>';
+    b.onclick=()=>{map.setView(p,Math.max(map.getZoom(),15));marks.get(c[0]).openPopup();};$('list').appendChild(b);}
+  if(hit.length>200)$('list').insertAdjacentHTML('beforeend','<div class="note">Die nächsten 200 von '+hit.length+'. Alle sind auf der Karte.</div>');
+  if(!hit.length)$('list').innerHTML='<div class="note">Keine Treffer. Größeren Umkreis wählen oder eine Pocket Query für diese Gegend laden.</div>';
+  const age=Math.floor((Date.now()-store.at)/864e5);
+  status(hit.length+(hit.length===1?' Cache':' Caches')+(q?' gefunden':(r<Infinity?' im Umkreis von '+$('rad').value+' km':''))+(pos?'':' (ohne Standort: Mitte der Caches)')+' · Stand '+new Date(store.at).toLocaleDateString('de-DE')+(age>14?' <b>(veraltet, neue Pocket Query laden)</b>':''));
+  if(fit)map.fitBounds(L.latLngBounds(hit.map(o=>o.p).concat([ref])),{padding:[25,25],maxZoom:15});
+}
+function locate(){document.querySelector('.locbtn a').textContent='…';map.locate({enableHighAccuracy:true,timeout:15000});}
+const LocCtl=L.Control.extend({options:{position:'bottomright'},onAdd(){const d=L.DomUtil.create('div','leaflet-bar locbtn'),a=L.DomUtil.create('a','',d);a.href='#';a.title='Mein Standort';a.setAttribute('role','button');a.innerHTML='&#9678;';L.DomEvent.disableClickPropagation(d);L.DomEvent.on(a,'click',e=>{L.DomEvent.preventDefault(e);locate();});return d;}});
+new LocCtl().addTo(map);
+map.on('locationfound',e=>{document.querySelector('.locbtn a').innerHTML='&#9678;';pos=e.latlng;
+  if(!me){acc=L.circle(pos,{radius:e.accuracy,color:'#1976d2',weight:1,fillOpacity:.1,interactive:false}).addTo(map);me=L.circleMarker(pos,{radius:8,color:'#1976d2',weight:3,fillColor:'#90caf9',fillOpacity:1}).bindPopup('<b>Mein Standort</b>').addTo(map);}
+  else{me.setLatLng(pos);acc.setLatLng(pos).setRadius(e.accuracy);}
+  if(store)draw(true);else map.setView(pos,14);});
+map.on('locationerror',e=>{document.querySelector('.locbtn a').innerHTML='&#9678;';$('sync').textContent='Standort nicht verfügbar'+(e.code===1?' (Zugriff verweigert)':'');});
+$('more').onclick=()=>{const o=$('opts');o.hidden=!o.hidden;$('more').setAttribute('aria-expanded',!o.hidden);map.invalidateSize();};
+$('q').oninput=()=>draw();$('rad').onchange=()=>draw(true);
+$('live').onclick=()=>{const c=map.getCenter();window.open('https://www.geocaching.com/play/map?lat='+c.lat.toFixed(5)+'&lng='+c.lng.toFixed(5)+'&zoom='+Math.max(map.getZoom(),10),'_blank','noopener');};
+window.addEventListener('resize',()=>map.invalidateSize());
+
+if(conf()){
+  store=load(KEY);if(store&&store.v!==1)store=null;setFinds(load('lk_funde'));setSols(load('lk_loesungen'));draw(true);if(!store)$('more').click();
+  syncNow();
+  // aktuelle Funde und Finals nachladen, damit Gefundenes verschwindet
+  if(localStorage.getItem('lk_dirty')!=='1')ghGet(conf().path||'daten.json').then(g=>{setFinds(g.data);draw();}).catch(()=>{});
+  ghGet('loesungen.json').then(g=>{setSols(g.data);draw();}).catch(()=>{});
+}else{$('gpxin').disabled=true;$('gpxlab').classList.add('off');status('Nicht angemeldet. Bitte auf der <a href="./">Startseite</a> mit dem Token anmelden.');}
+locate();
+</script></body></html>
